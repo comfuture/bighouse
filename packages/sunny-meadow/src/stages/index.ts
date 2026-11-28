@@ -630,7 +630,7 @@ function buildStageFromBlueprint(bp: StageBlueprint): NormalizedStage {
     if (zone === "spawn") {
       // Safe starting zone; preserve s1_mob_1a & s1_it_1c1 IDs for Stage 1 compatibility
       addPlat("g1", x0, groundY, 20, 3, false);
-      addPlat("p1_a", x0 + 7, groundY - 2, 5, 1, true, bp.primarySurface === "bouncy" ? "bouncy" : "normal");
+      addPlat("p1_a", x0 + 7, groundY - 2, 5, 1, true, "normal");
       addPlat("p1_b", x0 + 13, groundY - 4, 5, 1, true);
       if (n > 1) {
         addPortal("pt_prev", x0 + 1.2, groundY, "prev_stage", `← 스테이지 ${n - 1}`, "#80DEEA", {
@@ -682,13 +682,13 @@ function buildStageFromBlueprint(bp: StageBlueprint): NormalizedStage {
       addPlat(`${z}_gl`, x0, groundY, 4, 3, false);
       addHazard(`${z}_hz`, hz, x0 + 4, groundY + 1, 12, 2);
       addPlat(`${z}_b1`, x0 + 4, groundY, 3, 1, true, "bouncy");
-      addPlat(`${z}_hi1`, x0 + 6, groundY - 4, 5, 1, true);
+      addPlat(`${z}_hi1`, x0 + 6, groundY - 4, 4, 1, true);
       addPlat(`${z}_b2`, x0 + 10, groundY - 4, 3, 1, true, "bouncy");
       addPlat(`${z}_hi2`, x0 + 12, groundY - 8, 6, 1, true);
       addPlat(`${z}_low_pad`, x0 + 11, groundY, 3, 1, true, "bouncy");
       addPlat(`${z}_gr`, x0 + 16, groundY, 4, 3, false);
 
-      addMob(uid(`${z}_m`), m2, x0 + 8, groundY - 4, x0 + 6.3, x0 + 10.7);
+      addMob(uid(`${z}_m`), m2, x0 + 8, groundY - 4, x0 + 6.3, x0 + 9.7);
       addMob(uid(`${z}_m`), m3, x0 + 15, groundY - 8, x0 + 12.4, x0 + 17.6);
       addMob(uid(`${z}_m`), m1, x0 + 18, groundY, x0 + 16.3, x0 + 19.7);
 
@@ -740,7 +740,7 @@ function buildStageFromBlueprint(bp: StageBlueprint): NormalizedStage {
         const px = leftSide ? x0 + 2 : x0 + 8;
         const pw = 10;
         const surf: PlatformSurface =
-          f === climbFloors ? "normal" : bp.primarySurface === "bouncy" ? "bouncy" : bp.primarySurface === "ice" ? "ice" : "normal";
+          f === climbFloors ? "normal" : bp.primarySurface === "ice" ? "ice" : "normal";
         addPlat(`${z}_f${f}`, px, fy, pw, 1, true, surf);
         // Ladder strictly inside the overlap of floor f-1 and floor f
         const ladX = f === 1 ? x0 + 4 : leftSide ? x0 + 9 : x0 + 10;
@@ -929,7 +929,7 @@ function buildStageFromBlueprint(bp: StageBlueprint): NormalizedStage {
       // Overlap z_l (x0+2..x0+9) and z_top (x0+6..x0+14) so z_lad (x0+7) connects both cleanly!
       addPlat(`${z}_g`, x0, groundY, 20, 3, false);
       addPlat(`${z}_l`, x0 + 2, groundY - 2, 7, 1, true);
-      addPlat(`${z}_top`, x0 + 6, groundY - 5, 8, 1, true, bp.primarySurface === "bouncy" ? "bouncy" : "normal");
+      addPlat(`${z}_top`, x0 + 6, groundY - 5, 8, 1, true, "normal");
       addPlat(`${z}_r`, x0 + 14, groundY - 3, 5, 1, true);
       addLadder(`${z}_lad`, x0 + 7, groundY - 5, 3);
 
@@ -986,8 +986,13 @@ function buildStageFromBlueprint(bp: StageBlueprint): NormalizedStage {
   const isoX = (bp.screenCount - 1) * 20 + 2;
   const isoFloorY = Math.max(9, groundY - 4);
   addPlat("iso_floor", isoX, isoFloorY, 17, 2, false);
-  addPlat("iso_mid", isoX + 2, isoFloorY - 3, 13, 1, true, bp.chamberSurface);
+  // Keep iso_mid non-bouncy so ladders (iso_lad1/iso_lad2) and coins (iso_c1..c3) remain smoothly usable;
+  // for bouncy-themed chambers, provide a compact 2-tile optional launch pad well clear of ladders & items.
+  addPlat("iso_mid", isoX + 2, isoFloorY - 3, 13, 1, true, bp.chamberSurface === "bouncy" ? "normal" : bp.chamberSurface);
   addPlat("iso_top", isoX + 5, isoFloorY - 6, 8, 1, true);
+  if (bp.chamberSurface === "bouncy") {
+    addPlat("iso_spring", isoX + 15, isoFloorY - 2, 2, 1, true, "bouncy");
+  }
   addLadder("iso_lad1", isoX + 4, isoFloorY - 3, 3);
   addLadder("iso_lad2", isoX + 11, isoFloorY - 6, 3);
 

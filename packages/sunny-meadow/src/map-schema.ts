@@ -30,6 +30,12 @@ export const LAYER_KEYS = [
   "decorations"
 ] as const;
 
+/** Maximum allowed width (tiles) for a localized bouncy spring pad or contiguous bouncy span. */
+export const MAX_BOUNCY_PLATFORM_WIDTH_TILES = 3;
+
+/** Minimum horizontal clearance (tiles) required between a bouncy pad and any ladder shaft/endpoint. */
+export const BOUNCY_LADDER_CLEARANCE_TILES = 1.5;
+
 export type LayerKey = (typeof LAYER_KEYS)[number];
 
 export type RuntimePlatform = {
@@ -410,6 +416,85 @@ export function validateNormalizedStage(stage: NormalizedStage): {
     }
     if (!hasBot) {
       errors.push(`${stage.meta.id}: ladder ${l.id} bottom (x=${lx}, y=${botY}) is not connected to any platform`);
+    }
+  }
+
+  // Bouncy spring pad placement rules:
+  // 1. Keep bouncy surfaces compact (<= MAX_BOUNCY_PLATFORM_WIDTH_TILES) so they act as
+  //    targeted launch pads rather than sprawling floors.
+  // 2. Keep bouncy pads clear of ladders so climbing down/up never triggers accidental bounces
+  //    and ladders remain meaningful.
+  // 3. Do not place grounded pickups directly on top of a bouncy launch surface (mid-air
+  //    bonus coins higher along a bounce arc are allowed).
+  const bouncyPlatforms = platforms.filter((p) => p.surface === "bouncy");
+  for (const p of bouncyPlatforms) {
+    if (p.w > MAX_BOUNCY_PLATFORM_WIDTH_TILES) {
+      errors.push(
+        `${stage.meta.id}: bouncy platform ${p.id} width (${p.w}) exceeds max ${MAX_BOUNCY_PLATFORM_WIDTH_TILES} tiles`
+      );
+    }
+
+    for (const l of ladders) {
+      const lx = l.x + 0.5;
+      const topY = l.y;
+      const botY = l.y + l.h;
+      const verticallyNearLadder = p.y >= topY - 0.5 && p.y <= botY + 0.5;
+      const horizontallyNearLadder =
+        lx >= p.x - BOUNCY_LADDER_CLEARANCE_TILES && lx <= p.x + p.w + BOUNCY_LADDER_CLEARANCE_TILES;
+      if (verticallyNearLadder && horizontallyNearLadder) {
+        errors.push(
+          `${stage.meta.id}: bouncy platform ${p.id} (x=${p.x}..${p.x + p.w}, y=${p.y}) is too close to ladder ${l.id} (x=${lx}, y=${topY}..${botY})`
+        );
+      }
+    }
+
+    for (const it of items) {
+      const spots = [{ x: it.x, y: it.y }, ...(it.candidatePositions ?? [])];
+      for (const spot of spots) {
+        const onHorizontalSpan = spot.x >= p.x - 0.25 && spot.x <= p.x + p.w + 0.25;
+        const heightAboveSurface = p.y - spot.y;
+        // Grounded items sit 1 tile above platform surface (`surfaceY - 1`), whereas mid-air arc coins sit >= 2 tiles high.
+        if (onHorizontalSpan && heightAboveSurface >= 0.35 && heightAboveSurface <= 1.45) {
+          errors.push(
+            `${stage.meta.id}: grounded item ${it.id} (x=${spot.x}, y=${spot.y}) sits directly on bouncy platform ${p.id}`
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  // Also reject adjacent/overlapping bouncy platforms at the same elevation forming a wide bouncy floor.
+  const bouncyByRow = new Map<number, typeof bouncyPlatforms>();
+  for (const p of bouncyPlatforms) {
+    const rowKey = Math.round(p.y * 10);
+    const list = bouncyByRow.get(rowKey) ?? [];
+    list.push(p);
+    bouncyByRow.set(rowKey, list);
+  }
+  for (const [, rowPlats] of bouncyByRow) {
+    if (rowPlats.length < 2) continue;
+    const sorted = [...rowPlats].sort((a, b) => a.x - b.x);
+    let spanStart = sorted[0]!.x;
+    let spanEnd = sorted[0]!.x + sorted[0]!.w;
+    for (let i = 1; i < sorted.length; i++) {
+      const cur = sorted[i]!;
+      if (cur.x <= spanEnd + 0.05) {
+        spanEnd = Math.max(spanEnd, cur.x + cur.w);
+      } else {
+        if (spanEnd - spanStart > MAX_BOUNCY_PLATFORM_WIDTH_TILES + 0.05) {
+          errors.push(
+            `${stage.meta.id}: contiguous bouncy span at y=${cur.y} (${(spanEnd - spanStart).toFixed(1)} tiles) exceeds max ${MAX_BOUNCY_PLATFORM_WIDTH_TILES} tiles`
+          );
+        }
+        spanStart = cur.x;
+        spanEnd = cur.x + cur.w;
+      }
+    }
+    if (spanEnd - spanStart > MAX_BOUNCY_PLATFORM_WIDTH_TILES + 0.05) {
+      errors.push(
+        `${stage.meta.id}: contiguous bouncy span at y=${sorted[0]!.y} (${(spanEnd - spanStart).toFixed(1)} tiles) exceeds max ${MAX_BOUNCY_PLATFORM_WIDTH_TILES} tiles`
+      );
     }
   }
 
