@@ -63,6 +63,12 @@ import {
 } from "./viewport";
 import { createMenuModeSync } from "./menu-mode-sync";
 import { createMobileJoypadController, type JoypadDirections } from "./mobile-joypad";
+import {
+  applyStunToMob,
+  canMobActAndShoot,
+  enforceMobStunConstraints,
+  reconcileMobStatusesFromSnapshot
+} from "./mob-status";
 import { createWeaponSwitchSequence } from "./weapon-switch-sequence";
 import { compileStageForRuntime, type CompiledStage, type RuntimeLadder } from "./map-schema";
 import {
@@ -128,6 +134,7 @@ type ClientMobEntity = ClientMobRender & {
   authVy: number;
   authFacing: number;
   lastAuthAt: number;
+  lastLocalStunExpiredAt?: number | undefined;
 };
 
 type ClientProjectile = ClientProjectileRender & {
@@ -1224,6 +1231,13 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
   ): void {
     if (!specs || specs.length === 0 || !mob.alive) return;
     for (const spec of specs) {
+      if (spec.kind === "stun") {
+        const isFreshStun = applyStunToMob(mob, spec.durationSec);
+        if (isFreshStun) {
+          spawnText(mob.x + mob.w * 0.5, mob.y - 30, "★ 기절!", "info", "#FFD740");
+        }
+        continue;
+      }
       const prev = mob.statuses[spec.kind];
       const isFresh = !prev || prev.remaining <= 0.05;
       const tickDamage =
@@ -1237,13 +1251,7 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
         ...(typeof spec.speedMult === "number" ? { speedMult: spec.speedMult } : {}),
         ...(sourcePlayerId ? { sourcePlayerId } : prev?.sourcePlayerId ? { sourcePlayerId: prev.sourcePlayerId } : {})
       };
-      if (spec.kind === "stun") {
-        mob.alertTimer = 0;
-        mob.alerted = false;
-        if (isFresh) {
-          spawnText(mob.x + mob.w * 0.5, mob.y - 30, "★ 기절!", "info", "#FFD740");
-        }
-      } else if (isFresh) {
+      if (isFresh) {
         const meta = STATUS_METADATA[spec.kind];
         spawnText(mob.x + mob.w * 0.5, mob.y - 28, `${meta.label}!`, "info", meta.color);
       }
@@ -1496,7 +1504,13 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
       stagePlayerCount?: number;
       totalPlayersOnline?: number;
       stagePlayerCounts?: Record<string, number>;
-      mobs?: Record<string, Omit<ServerMobState, "statuses"> & { statuses?: StatusEffectKind[] }>;
+      mobs?: Record<
+        string,
+        Omit<ServerMobState, "statuses"> & {
+          statuses?: StatusEffectKind[];
+          statusRemainingMs?: Partial<Record<StatusEffectKind, number>>;
+        }
+      >;
       items?: Record<string, ServerItemState>;
       nearbyPlayers?: RemotePlayerView[];
     };
@@ -1618,15 +1632,7 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
           mob.inCombat = sm.inCombat;
         }
         mob.spawnProtectUntil = sm.spawnProtectUntil > 0 ? sm.spawnProtectUntil + serverTimeOffset : 0;
-        if (!mob.alive) {
-          mob.statuses = {};
-        } else if (Array.isArray(sm.statuses)) {
-          for (const stKind of sm.statuses) {
-            if (!mob.statuses[stKind] || mob.statuses[stKind]!.remaining <= 0) {
-              mob.statuses[stKind] = { kind: stKind, duration: 1.0, remaining: 1.0 };
-            }
-          }
-        }
+        reconcileMobStatusesFromSnapshot(mob, sm.statuses, sm.statusRemainingMs, nowLocal);
 
         // Apply server-stored mob position & kinematics on stage load or when not local authority
         if (typeof sm.x === "number" && typeof sm.y === "number") {
@@ -3316,8 +3322,10 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
     }
     stepLocalPlayer(dt, now);
     stepLocalIdleRegen(dt);
-    stepMobs(dt, now);
+    // Advance projectiles before mobs so a player stun shot hitting on this frame
+    // cancels the target mob before it can launch an enemy projectile on the same tick.
     stepProjectiles(dt, now);
+    stepMobs(dt, now);
     stepLootDrops(dt);
     stepRemotePlayers(dt, now);
     checkItemPickups(now);
@@ -4141,6 +4149,9 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
         st.remaining -= dt;
         if (st.remaining <= 0) {
           delete mob.statuses[key];
+          if (st.kind === "stun") {
+            mob.lastLocalStunExpiredAt = now;
+          }
           continue;
         }
         if (st.kind === "stun") {
@@ -4212,6 +4223,10 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
             }
           }
         }
+      }
+
+      if (isStunned) {
+        enforceMobStunConstraints(mob);
       }
 
       // Unique movement AI for all 16 monster patterns
@@ -4291,7 +4306,7 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
       }
 
       // Smooth reconciliation to nearest-player authoritative kinematics when another player is closer
-      if (!isProtected && !auth.isLocalAuthority && mob.hitStunTimer <= 0 && now - mob.lastAuthAt < 1100) {
+      if (!isProtected && !isStunned && !auth.isLocalAuthority && mob.hitStunTimer <= 0 && now - mob.lastAuthAt < 1100) {
         const errX = mob.authX - mob.x;
         const errY = mob.authY - mob.y;
         const errDist = Math.hypot(errX, errY);
@@ -4334,8 +4349,8 @@ export function mountGame(container: HTMLElement, initialContext: GameClientCont
     const ai = mob.tpl.ai;
     const spd = mob.tpl.speed;
 
-    // Ranged monsters fire periodic projectiles when seeing player
-    if (mob.tpl.rangedAttack && seesPlayer) {
+    // Ranged monsters fire periodic projectiles only when fully able to act (never while stunned/alerting)
+    if (mob.tpl.rangedAttack && seesPlayer && canMobActAndShoot(mob, false)) {
       mob.shootTimer -= dt;
       if (mob.shootTimer <= 0) {
         mob.shootTimer = mob.tpl.rangedAttack.cooldownSec;

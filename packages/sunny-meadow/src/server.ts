@@ -2223,11 +2223,16 @@ export const sunnyMeadowDefinition = defineGameDefinition(gameMetadata, {
       // Only what a client draws (including synced mob kinematics). Who damaged or was paid stays on the server.
       mobs: Object.fromEntries(
         Object.entries(stageRt.mobs).map(([id, mob]) => {
-          const activeStatuses = mob.statuses
-            ? Object.entries(mob.statuses)
-                .filter(([, exp]) => typeof exp === "number" && exp > context.now)
-                .map(([k]) => k)
+          const activeStatusEntries = mob.statuses
+            ? (Object.entries(mob.statuses).filter(
+                ([, exp]) => typeof exp === "number" && exp > context.now
+              ) as Array<[StatusEffectKind, number]>)
             : [];
+          const activeStatuses = activeStatusEntries.map(([k]) => k);
+          const statusRemainingMs =
+            activeStatusEntries.length > 0
+              ? Object.fromEntries(activeStatusEntries.map(([k, exp]) => [k, Math.max(0, Math.round(exp - context.now))]))
+              : undefined;
           return [
             id,
             {
@@ -2245,7 +2250,7 @@ export const sunnyMeadowDefinition = defineGameDefinition(gameMetadata, {
                     facing: mob.facing ?? -1
                   }
                 : {}),
-              ...(activeStatuses.length > 0 ? { statuses: activeStatuses } : {})
+              ...(activeStatuses.length > 0 ? { statuses: activeStatuses, statusRemainingMs } : {})
             }
           ];
         })
