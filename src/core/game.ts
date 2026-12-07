@@ -1,5 +1,6 @@
 export type {
   ActionResult,
+  BotDecision,
   BotDifficulty,
   BotGameContext,
   ClientGameAction,

@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { runDurableObjectAlarm } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
 import "../src";
 import { resolveBotTurnDelayMs, type RoomDO } from "../src/do/room";
 
@@ -461,11 +461,12 @@ describe("RoomDO", () => {
     await expect(runDurableObjectAlarm(roomStub)).resolves.toBe(true);
   });
 
-  it("runs scheduled gomoku bot turns through the room action pipeline", async () => {
-    const roomStub = env.ROOM_DO.getByName("room:test-gomoku-bot-turn");
+  it.each(["current", "superseded", "expired"] as const)("handles a %s Clef result in a scheduled Gomoku turn", async (turn) => {
+    const roomId = `test-gomoku-bot-turn-${turn}`;
+    const roomStub = env.ROOM_DO.getByName(`room:${roomId}`);
     const room = roomStub as unknown as RoomDO;
     await room.initialize({
-      roomId: "test-gomoku-bot-turn",
+      roomId,
       gameId: "gomoku",
       mode: "default",
       minPlayers: 2,
@@ -487,14 +488,47 @@ describe("RoomDO", () => {
       payload: { x: 7, y: 7 }
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    await expect(runDurableObjectAlarm(roomStub)).resolves.toBe(true);
+    await runInDurableObject(roomStub, async (instance, ctx) => {
+      const clock = vi.spyOn(Date, "now");
+      const inference = vi.spyOn(instance["env"].AI, "run").mockImplementation(async (model, input) => {
+        expect(model).toBe("@cf/cloudflare/clef");
+        if (turn === "expired") {
+          const timeout = ctx.storage.sql.exec<{ run_at: number }>("SELECT run_at FROM timers WHERE kind = 'turn_timeout'").one();
+          clock.mockReturnValue(timeout.run_at + 1);
+        }
+        if (turn === "superseded") {
+          await instance.submitAction({
+            playerId: bot!.playerId, expectedVersion: beforeMove.version + 1,
+            clientActionId: "intervening-move", type: "placeStone", payload: { x: 1, y: 0 }
+          });
+        }
+        const { move } = input.questions as { move: { criteria: Record<string, string> } };
+        const probabilities = Object.fromEntries(Object.entries(move.criteria).map(([id, value]) => {
+          const { payload } = JSON.parse(value);
+          return [id, payload.x === 0 && payload.y === 0 ? 1 : 0];
+        }));
+        return { answers: { move: { probabilities } } };
+      });
+      try {
+        ctx.storage.sql.exec("UPDATE timers SET run_at = 0 WHERE kind = 'bot_turn'");
+        await instance.alarm();
+        expect(inference).toHaveBeenCalledOnce();
+      } finally {
+        inference.mockRestore();
+        clock.mockRestore();
+      }
+    });
     const afterBot = await room.getSnapshot("host");
+    if (turn === "expired") {
+      expect(afterBot.version).toBe(beforeMove.version + 1);
+      expect(afterBot.publicView).toMatchObject({ moveCount: 1, currentPlayerId: bot!.playerId });
+      return;
+    }
     expect(afterBot.version).toBe(beforeMove.version + 2);
     expect(afterBot.publicView).toMatchObject({
       moveCount: 2,
       currentPlayerId: "host",
-      lastMove: { playerId: bot!.playerId }
+      lastMove: { playerId: bot!.playerId, x: turn === "superseded" ? 1 : 0, y: 0 }
     });
   });
 

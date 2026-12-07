@@ -6,6 +6,7 @@ export type {
 } from "./client";
 export type {
   ActionResult,
+  BotDecision,
   BotDifficulty,
   BotGameContext,
   ClientGameAction,

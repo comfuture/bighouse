@@ -31,6 +31,8 @@ Start the local Worker with the built frontend assets:
 pnpm dev
 ```
 
+Wrangler uses the remote Workers AI binding for bot turns during local development. Sign in with `pnpm exec wrangler login` to exercise Clef. For offline play, build the frontend and run `pnpm exec wrangler dev --local` to use the game's fallback strategy.
+
 For frontend-only iteration, run the Vite dev server:
 
 ```sh
@@ -161,6 +163,18 @@ Server messages include `roomId`, `version`, and `serverTime` and use these type
 The application-level string message `ping` receives an automatic `pong` response in room and lobby Durable Objects without waking a hibernated object. JSON `ping` messages are also accepted and return typed `pong` messages.
 
 `playerId` can be any stable unique value for the player. A human-readable `displayName` is recommended so chat messages and presence UI can show a friendly label without treating it as identity.
+
+## Bot moves
+
+Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves available to the bot and the game information its seat can see. The room ranks moves by the probabilities from `@cf/cloudflare/clef`. It samples a rank independently each turn.
+
+| Difficulty | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| High | 100% | 0% | 0% |
+| Medium | 80% | 20% | 0% |
+| Low | 40% | 40% | 20% |
+
+With two options, a third-rank draw selects the second move. A forced move plays immediately. If inference fails or times out, the game uses its existing local bot strategy for that turn.
 
 ## Built-In Games
 

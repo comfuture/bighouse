@@ -30,6 +30,49 @@ function baseState(numPlayers = 2): RoomState {
 }
 
 describe("one card bot player", () => {
+  it("offers every legal suit choice, draw, and extra-turn pass using only visible cards", () => {
+    const state = baseState();
+    state.stageState = {
+      discardPile: ["KS"], deck: ["3C"], dealtHands: { p2: ["AD"] },
+      currentPlayerId: "p1", turnDirection: "clockwise", activeAttackCount: 0,
+      eliminatedPlayerIds: [], hasExtraTurn: true
+    };
+    state.playerStates = { p1: { hand: ["7S", "6S", "9H"] }, p2: { hand: ["AD"] } };
+    const context = { state, now: 1, player: state.players[0]!, difficulty: "medium" as const };
+    const decision = oneCardDefinition.getBotDecision!(context)!;
+    expect(decision.choices).toEqual([
+      ...["S", "H", "C", "D"].map((chosenSuit) => ({ type: "playCard", payload: { card: "7S", chosenSuit } })),
+      { type: "playCard", payload: { card: "6S" } },
+      { type: "drawCard", payload: {} },
+      { type: "pass", payload: {} }
+    ]);
+    for (const choice of decision.choices) {
+      expect(oneCardDefinition.validateAction(context, {
+        ...choice, playerId: "p1", clientActionId: "bot", expectedVersion: state.version
+      })).toEqual({ ok: true });
+    }
+    expect(decision.state).toMatchObject({ hand: ["7S", "6S", "9H"], hands: { p2: { count: 1 } } });
+    state.stageState.deck = ["JC"];
+    state.stageState.dealtHands = { p2: ["5D"] };
+    state.playerStates.p2 = { hand: ["5D"] };
+    expect(oneCardDefinition.getBotDecision!(context)).toEqual(decision);
+    expect(oneCardDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
+  });
+
+  it("limits attack responses to defenses and the draw penalty", () => {
+    const state = baseState();
+    state.stageState = {
+      discardPile: ["2S"], deck: ["KD"], currentPlayerId: "p1", turnDirection: "clockwise",
+      activeAttackCount: 2, activeAttackCard: "2S", eliminatedPlayerIds: [], hasExtraTurn: false
+    };
+    state.playerStates.p1 = { hand: ["AS", "3S"] };
+    const decision = oneCardDefinition.getBotDecision!({ state, now: 1, player: state.players[0]!, difficulty: "low" });
+    expect(decision?.choices).toEqual([
+      { type: "playCard", payload: { card: "AS" } },
+      { type: "drawCard", payload: {} }
+    ]);
+  });
+
   it("selects defense cards when under attack", () => {
     const state = baseState(2);
     state.players[0] = { ...state.players[0]!, kind: "bot", botDifficulty: "medium" };

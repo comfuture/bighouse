@@ -400,6 +400,37 @@ describe("tank battle validation and transitions", () => {
 });
 
 describe("tank battle bot aiming", () => {
+  it("offers Clef the same distinct legal shot choices for every difficulty", () => {
+    const state = botState(12);
+    (state.playerStates.p1 as unknown as TankBattlePlayerState).items.warhead = 0;
+    const context = { state, now: 500, player: state.players[0]! };
+    const decision = tankBattleDefinition.getBotDecision!({ ...context, difficulty: "low" })!;
+    expect(decision).toEqual(tankBattleDefinition.getBotDecision!({ ...context, difficulty: "high" }));
+    expect(decision.state).toMatchObject({
+      wind: 12,
+      shooter: { x: 180, facing: 1 },
+      target: { x: 800 },
+      items: { warhead: 0 }
+    });
+    expect(decision.state).not.toHaveProperty("rngState");
+    expect(decision.state).not.toHaveProperty("botAimHistory");
+    const { choices } = decision;
+    expect(choices.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(choices.map((choice) => JSON.stringify(choice))).size).toBe(choices.length);
+    expect(new Set(choices.map((choice) => choice.payload.item))).toEqual(new Set(["none", "megaBlast"]));
+    for (const choice of choices) {
+      expect(tankBattleDefinition.validateAction(context, { ...action(), ...choice })).toEqual({ ok: true });
+    }
+  });
+
+  it("does not ask Clef for a shot outside the acting tank's aiming turn", () => {
+    const state = botState(0);
+    const context = { state, now: 500, difficulty: "medium" as const };
+    expect(tankBattleDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
+    tankBattleDefinition.applyAction(context, action());
+    expect(tankBattleDefinition.getBotDecision!({ ...context, player: state.players[0]! })).toBeNull();
+  });
+
   it("uses difficulty-specific deterministic estimation and mostly ignores wind on low", () => {
     const calm = botState(0);
     const strongWind = botState(12);

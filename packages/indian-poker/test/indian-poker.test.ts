@@ -703,6 +703,37 @@ describe("indian-poker bot", () => {
     return state;
   }
 
+  it("ranks legal wager sizes with only the opponent's card visible to Clef", () => {
+    const state = botState();
+    setCards(state, { p1: "2C", p2: "AS" });
+    const turn = act(state, "p1", "bet", { amount: 5 }).state;
+    const context = { state: turn, now: NOW, player: turn.players[1]!, difficulty: "low" as const };
+    const decision = indianPokerDefinition.getBotDecision!(context)!;
+    expect(decision.state).toMatchObject({ opponentCard: "2C", myCard: "hidden" });
+    expect(decision.choices).toEqual([
+      { type: "call", payload: {} },
+      { type: "raise", payload: { amount: 8 } },
+      { type: "raise", payload: { amount: 15 } },
+      { type: "raise", payload: { amount: 90 } },
+      { type: "double", payload: {} },
+      { type: "die", payload: {} }
+    ]);
+    for (const { type, payload } of decision.choices) {
+      expect(validate(turn, "p2", type, payload)).toEqual({ ok: true });
+    }
+    stageOf(turn).cards.p2 = "KD";
+    stageOf(turn).deck.reverse();
+    expect(indianPokerDefinition.getBotDecision!({ ...context, difficulty: "high" })).toEqual(decision);
+  });
+
+  it("offers one forced move to the pending seat during reveal", () => {
+    const state = act(botState(), "p1", "die").state;
+    const turn = act(state, "p1", "nextRound").state;
+    const context = { state: turn, now: NOW, player: turn.players[1]!, difficulty: "high" as const };
+    expect(indianPokerDefinition.getBotDecision!(context)?.choices).toEqual([{ type: "nextRound", payload: {} }]);
+    expect(indianPokerDefinition.getBotDecision!({ ...context, player: turn.players[0]! })).toBeNull();
+  });
+
   it("never reads its own card", () => {
     const state = botState();
     setCards(state, { p1: "2C", p2: "AS" });

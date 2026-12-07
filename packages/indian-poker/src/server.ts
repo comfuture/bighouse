@@ -12,6 +12,7 @@ import type {
 } from "@bighouse/game-sdk/server";
 import { createGameEventId, defineGameDefinition } from "@bighouse/game-sdk/server";
 import { baseGameMetadata } from "./metadata";
+import { quickWagers } from "./wagers";
 
 // ─── Rules Summary ───────────────────────────────────────────────────────────
 //
@@ -843,6 +844,35 @@ export const indianPokerDefinition = defineGameDefinition(gameMetadata, {
 
   nextTimers() {
     return [];
+  },
+
+  getBotDecision(context) {
+    const stage = readStage(context.state.stageState);
+    const me = context.player.playerId;
+    if (context.state.phase !== "active" || pendingPlayerId(stage, context.state.players) !== me) return null;
+
+    const toCall = amountToCall(stage, me);
+    const limit = chipsOf(stage, me) - toCall;
+    const choices: GameAction[] = [];
+    for (const type of availableActions(stage, me)) {
+      if (type === "bet" || type === "raise") {
+        for (const { amount } of quickWagers(stage.ante, stage.pot, limit)) {
+          // The double button already covers this exact raise.
+          if (type === "raise" && amount === Math.min(toCall, limit)) continue;
+          choices.push({ type, payload: { amount } });
+        }
+      } else {
+        choices.push({ type, payload: {} });
+      }
+    }
+    return {
+      instructions: "Choose the move most likely to win chips in heads-up Indian Poker. You see only the opponent's card. The higher rank wins a showdown, with ace high. Die folds the hand. A raise pays the call plus its amount. Double calls and raises by the call amount.",
+      state: {
+        ...indianPokerDefinition.getPublicView(context),
+        ...indianPokerDefinition.getPrivateView(context, me)
+      },
+      choices
+    };
   },
 
   selectBotAction(context: BotGameContext): GameAction | null {

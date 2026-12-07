@@ -385,6 +385,33 @@ export const oneCardDefinition = defineGameDefinition(gameMetadata, {
     return [];
   },
 
+  getBotDecision(context) {
+    const turn = oneCardBotTurn(context);
+    if (!turn) return null;
+    const { stage, hand, playableCards } = turn;
+    const choices: GameAction[] = [];
+    for (const card of playableCards) {
+      if (canChooseSuit(card)) {
+        for (const chosenSuit of ["S", "H", "C", "D"]) {
+          choices.push({ type: "playCard", payload: { card, chosenSuit } });
+        }
+      } else {
+        choices.push({ type: "playCard", payload: { card } });
+      }
+    }
+    choices.push({ type: "drawCard", payload: {} });
+    if (stage.hasExtraTurn) choices.push({ type: "pass", payload: {} });
+    return {
+      instructions: "Choose the move most likely to empty your One Card hand first. J skips, Q reverses, K grants an extra turn. A 2 adds 2 to the draw penalty, an ace adds 3 (spades 5), BJ adds 5 and CJ adds 7. A player with 16 cards after drawing is eliminated.",
+      state: {
+        ...oneCardDefinition.getPublicView(context),
+        seatOrder: context.state.players.map((player) => player.playerId),
+        hand
+      },
+      choices
+    };
+  },
+
   selectBotAction(context: BotGameContext): GameAction | null {
     return selectOneCardBotAction(context);
   }
@@ -395,9 +422,8 @@ export const oneCardGamePlugin = {
   gameDefinition: oneCardDefinition
 } satisfies ServerGamePlugin;
 
-function selectOneCardBotAction(context: BotGameContext): GameAction | null {
+function oneCardBotTurn(context: BotGameContext) {
   const stage = readStage(context.state.stageState);
-  const playerState = readPlayer(context.state.playerStates[context.player.playerId]);
   const currentPlayerId = stage.currentPlayerId ?? context.state.players[0]?.playerId;
   if (context.state.phase !== "active" || stage.winnerPlayerId || currentPlayerId !== context.player.playerId) {
     return null;
@@ -406,10 +432,17 @@ function selectOneCardBotAction(context: BotGameContext): GameAction | null {
     return null;
   }
 
-  const playableCards = playerState.hand.filter((card) => validateCardPlay(stage, card).ok);
+  const { hand } = readPlayer(context.state.playerStates[context.player.playerId]);
+  return { stage, hand, playableCards: hand.filter((card) => validateCardPlay(stage, card).ok) };
+}
+
+function selectOneCardBotAction(context: BotGameContext): GameAction | null {
+  const turn = oneCardBotTurn(context);
+  if (!turn) return null;
+  const { stage, hand, playableCards } = turn;
   if (stage.activeAttackCount > 0) {
     const defenseCard = chooseDefenseCard(stage, playableCards, context);
-    return defenseCard ? playCardAction(defenseCard, playerState.hand) : { type: "drawCard", payload: {} };
+    return defenseCard ? playCardAction(defenseCard, hand) : { type: "drawCard", payload: {} };
   }
 
   if (playableCards.length === 0) {
@@ -420,11 +453,11 @@ function selectOneCardBotAction(context: BotGameContext): GameAction | null {
   const selected =
     context.difficulty === "low"
       ? pickOneCardLow(playableCards, seed)
-      : chooseScoredCard(stage, playerState.hand, playableCards, context, seed);
+      : chooseScoredCard(stage, hand, playableCards, context, seed);
   if (!selected) {
     return stage.hasExtraTurn ? { type: "pass", payload: {} } : { type: "drawCard", payload: {} };
   }
-  return playCardAction(selected, playerState.hand);
+  return playCardAction(selected, hand);
 }
 
 function chooseDefenseCard(stage: CardStageState, playableCards: string[], context: BotGameContext): string | undefined {
