@@ -154,6 +154,7 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
   let lastFxSequenceId = "";
   let lastFxMoveKey = "";
   let lastVictoryMatchId = "";
+  let victoryScheduled = false;
   let hasRendered = false;
   function clearFxTimers(): void {
     for (const timer of fxTimers) clearTimeout(timer);
@@ -504,7 +505,8 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
       const description = event.type === "yutnori.thrown" ? `${name(String(data.playerId))}: ${OUTCOME_LABELS[data.outcome as keyof typeof OUTCOME_LABELS] ?? "윷 던지기"}` : event.type === "yutnori.moved" ? `${name(String(data.playerId))}: 말 이동` : event.type === "yutnori.captured" ? "상대 말을 잡아 추가 던지기!" : event.type === "yutnori.turnChanged" ? "다음 차례 시작" : event.type === "yutnori.finished" ? "네 말 완주 · 게임 종료" : event.type === "yutnori.rollDiscarded" ? "이동할 수 없는 결과 소진" : "윷판 업데이트";
       return `<li>${escape(description)}</li>`;
     }).join("") || "<li>이 기기에서 함께한 진행 기록이 표시됩니다.</li>";
-    gameUi.setResult({ open: snapshot.phase === "finished" && !!view.winnerTeamId && !movementAnimating(), kicker: "네 말, 모두 집으로", title: view.winnerTeamId ? `${teamName(view.winnerTeamId)} 승리!` : "", message: `청팀 ${view.teams.find((team) => team.teamId === "A")?.finishedCount ?? 0}/4 · 홍팀 ${view.teams.find((team) => team.teamId === "B")?.finishedCount ?? 0}/4 완주. ${snapshot.rematchRequests.includes(snapshot.playerId) ? "다른 참가자의 재대전 응답을 기다리고 있어요." : "다 함께 한 판 더 즐겨볼까요?"}`, primaryLabel: snapshot.rematchRequests.includes(snapshot.playerId) ? "응답 기다리는 중" : "한 판 더", secondaryLabel: "나가기", primaryDisabled: snapshot.rematchRequests.includes(snapshot.playerId) });
+    gameUi.setResult({ open: snapshot.phase === "finished" && !!view.winnerTeamId && !movementAnimating(), kicker: "네 말, 모두 집으로", title: view.winnerTeamId ? `${teamName(view.winnerTeamId)} 승리!` : "", message: `청팀 ${view.teams.find((team) => team.teamId === "A")?.finishedCount ?? 0}/4 · 홍팀 ${view.teams.find((team) => team.teamId === "B")?.finishedCount ?? 0}/4 완주. ${snapshot.rematchRequests.includes(snapshot.playerId) ? "다른 참가자의 재대전 응답을 기다리고 있어요." : "다 함께 한 판 더 즐겨볼까요?"}`, primaryLabel: snapshot.rematchRequests.includes(snapshot.playerId) ? "응답 기다리는 중" : "한 판 더", secondaryLabel: "나가기", primaryDisabled: snapshot.rematchRequests.includes(snapshot.playerId) },
+      () => !victoryScheduled && !boardFx.playingBurst);
     if (focusAttribute && focusValue) [...surface.querySelectorAll<HTMLElement>(`[${focusAttribute}]`)].find((element) => element.getAttribute(focusAttribute) === focusValue)?.focus({ preventScroll: true });
     clearTimeout(refreshTimer);
     const rollEnd = view.lastThrow ? view.lastThrow.startedAt + view.lastThrow.durationMs : 0;
@@ -635,19 +637,23 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
       if (event.type === "yutnori.thrown" && event.payload.matchId === view.matchId && event.payload.rollId === view.lastThrow?.rollId) scene.show(event.payload as unknown as YutThrow, serverNow());
     }
     if (view.lastThrow) { scene.show(view.lastThrow, serverNow()); throwAudio.play(view.lastThrow, serverNow()); }
+    if (view.matchId !== previous.matchId || !view.winnerTeamId) victoryScheduled = false;
+    const celebrate = hasRendered && view.winnerTeamId && !previous.winnerTeamId && lastVictoryMatchId !== view.matchId;
+    if (celebrate) victoryScheduled = true;
     gameUi.update(next);
     notifyTurn();
     render();
     if (hasRendered && previous !== view) {
       boardMotion.play(previous, view);
       triggerMoveFeedback(previous, view);
-      if (view.winnerTeamId && !previous.winnerTeamId && lastVictoryMatchId !== view.matchId) {
+      if (celebrate && view.winnerTeamId) {
         lastVictoryMatchId = view.matchId;
         const winner = view.winnerTeamId;
         const winDelay = movementAnimating() ? Math.max(0, view.lastMoveSequence!.startedAt + view.lastMoveSequence!.durationMs - serverNow()) : 0;
         scheduleFx(winDelay, () => {
           throwAudio.playVictory();
           boardFx.emitVictory(winner);
+          victoryScheduled = false;
         });
       }
     }

@@ -3,6 +3,7 @@ import {
   BARREL_PROJECTILE_SHEET_SPEC,
   CLOUDS_SHEET_SPEC,
   EXPLOSION_SHEET_SPEC,
+  IMPACT_EFFECT_MS,
   ITEM_ICON_FRAME,
   ITEMS_SHEET_SPEC,
   PROJECTILE_FRAME_BY_ITEM,
@@ -12,6 +13,7 @@ import {
   evaluateTankPose,
   resolveTankAnimState,
   selectExplosionFrame,
+  shotPlaybackFrame,
   stepCloudDrift,
   stepWindStreaks,
   tankSheetFrame
@@ -144,5 +146,19 @@ describe("explosion and wind-driven atmosphere kinematics", () => {
 
     const reduced = stepWindStreaks(initial, 10, 50, 1000, true);
     expect(reduced).toEqual(initial);
+  });
+});
+
+describe("shot replay completion", () => {
+  it("holds a late impact frame until the whole effect has played", () => {
+    expect(shotPlaybackFrame(500, 0, 1_900, true).complete).toBe(false);
+    const impact = shotPlaybackFrame(3_000, 0, 1_900, true);
+    expect(impact).toEqual({ flightProgress: 1, impactStartedAt: 3_000, complete: false });
+    expect(shotPlaybackFrame(3_000 + IMPACT_EFFECT_MS - 1, 0, 1_900, true, impact.impactStartedAt).complete).toBe(false);
+    expect(shotPlaybackFrame(3_000 + IMPACT_EFFECT_MS, 0, 1_900, true, impact.impactStartedAt).complete).toBe(true);
+  });
+
+  it("completes a missed shot on its final flight frame", () => {
+    expect(shotPlaybackFrame(1_900, 0, 1_900, false).complete).toBe(true);
   });
 });

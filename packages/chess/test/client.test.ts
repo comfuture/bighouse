@@ -99,6 +99,8 @@ describe("chess client rematch result effects", () => {
     vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
     const playSfxSpy = vi.spyOn(ChessAudioManager.prototype, "playSfx");
     const victorySpy = vi.spyOn(ChessFxRenderer.prototype, "triggerVictoryCelebration");
+    const cancelTravel = vi.spyOn(ChessFxRenderer.prototype, "cancelActiveTravels");
+    const pendingEffects = vi.spyOn(ChessFxRenderer.prototype, "hasPendingMoveOrVictoryEffects");
     const container = document.createElement("div");
     document.body.append(container);
 
@@ -139,11 +141,17 @@ describe("chess client rematch result effects", () => {
 
     // Game 1 ends in checkmate for white.
     game.update(finishedSnapshot(2));
+    pendingEffects.mockReturnValue(true);
+    expect(game.resultPresentationComplete()).toBe(false);
     expect(playSfxSpy.mock.calls.filter(([key]) => key === "sfx_win")).toHaveLength(1);
     expect(victorySpy).toHaveBeenCalledTimes(1);
 
-    // Follow-up finished snapshot (e.g. rematch request) does not replay end-of-game FX.
+    // A rematch request must neither replay the celebration nor cancel the final piece travel.
+    cancelTravel.mockClear();
     game.update(finishedSnapshot(3));
+    expect(cancelTravel).not.toHaveBeenCalled();
+    pendingEffects.mockReturnValue(false);
+    expect(game.resultPresentationComplete()).toBe(true);
     expect(playSfxSpy.mock.calls.filter(([key]) => key === "sfx_win")).toHaveLength(1);
     expect(victorySpy).toHaveBeenCalledTimes(1);
 

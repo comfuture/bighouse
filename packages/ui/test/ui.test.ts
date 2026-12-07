@@ -509,6 +509,67 @@ describe("@bighouse/ui", () => {
     expect(host.children).toHaveLength(0);
   });
 
+  it("keeps the board accessible until the final presentation completes, then opens with the latest rematch state", async () => {
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const ui = createGameUi(host, snapshot(), actionSpies());
+    const dialog = host.querySelector<BighouseGameResultDialogElement>("bighouse-game-result-dialog")!;
+    const result = { open: true, title: "Victory", message: "Play again?" };
+    let finished = false;
+    ui.setResult(result, () => finished);
+    ui.setResult({ ...result, primaryDisabled: true });
+    vi.advanceTimersByTime(500);
+    expect(dialog.state.open).toBe(false);
+    expect(dialog.shadowRoot!.querySelector('[role="dialog"]')!.getAttribute("aria-hidden")).toBe("true");
+    finished = true;
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+    expect(dialog.state).toEqual({ ...result, primaryDisabled: true });
+    ui.destroy();
+  });
+
+  it("gives a live static finish viewing time but opens an already finished room immediately", () => {
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    const active = { ...snapshot(), phase: "active" as const };
+    const finished = { ...active, phase: "finished" as const };
+    const ui = createGameUi(host, active, actionSpies());
+    const dialog = host.querySelector<BighouseGameResultDialogElement>("bighouse-game-result-dialog")!;
+    const result = { open: true, title: "Draw", message: "" };
+    ui.update(finished);
+    ui.setResult(result);
+    vi.advanceTimersByTime(600);
+    ui.update(finished);
+    ui.setResult(result);
+    expect(dialog.state.open).toBe(false);
+    vi.advanceTimersByTime(250);
+    expect(dialog.state.open).toBe(true);
+    ui.destroy();
+    const joined = createGameUi(host, finished, actionSpies());
+    joined.setResult(result);
+    expect(host.querySelector<BighouseGameResultDialogElement>("bighouse-game-result-dialog")!.state.open).toBe(true);
+    joined.destroy();
+  });
+
+  it("cancels pending results on rematch and teardown", () => {
+    vi.useFakeTimers();
+    const host = document.createElement("div");
+    const ui = createGameUi(host, snapshot(), actionSpies());
+    const dialog = host.querySelector<BighouseGameResultDialogElement>("bighouse-game-result-dialog")!;
+    const result = { open: true, title: "Victory", message: "" };
+    ui.setResult(result, () => false);
+    ui.setResult({ ...result, open: false });
+    vi.advanceTimersByTime(600);
+    expect(dialog.state.open).toBe(false);
+    let finished = false;
+    ui.setResult(result, () => finished);
+    ui.destroy();
+    finished = true;
+    vi.advanceTimersByTime(600);
+    expect(dialog.state.open).toBe(false);
+  });
+
   it("limits legacy addBot consumers to single additions without partial batches", () => {
     const host = document.createElement("div");
     document.body.append(host);
