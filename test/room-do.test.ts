@@ -507,7 +507,7 @@ describe("RoomDO", () => {
           const { payload } = JSON.parse(value);
           return [id, payload.x === 0 && payload.y === 0 ? 1 : 0];
         }));
-        return { answers: { move: { probabilities } } };
+        return { answers: { strategy: { choice: "attack" }, move: { probabilities } } };
       });
       try {
         ctx.storage.sql.exec("UPDATE timers SET run_at = 0 WHERE kind = 'bot_turn'");
@@ -528,8 +528,11 @@ describe("RoomDO", () => {
     expect(afterBot.publicView).toMatchObject({
       moveCount: 2,
       currentPlayerId: "host",
-      lastMove: { playerId: bot!.playerId, x: turn === "superseded" ? 1 : 0, y: 0 }
+      lastMove: { playerId: bot!.playerId }
     });
+    const last = afterBot.publicView.lastMove;
+    if (turn === "superseded") expect(last).toMatchObject({ x: 1, y: 0 });
+    else expect(last).not.toMatchObject({ x: 0, y: 0 }); // The searched reply outranks the model's corner.
   });
 
   it("keeps durable disconnect grace pending when game timers are rescheduled", async () => {

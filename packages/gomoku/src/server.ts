@@ -1,5 +1,6 @@
 import type {
   ActionResult,
+  BotDecision,
   BotGameContext,
   ClientGameAction,
   GameAction,
@@ -13,6 +14,7 @@ import type {
   ValidationResult
 } from "@bighouse/game-sdk/server";
 import { createGameEventId, defineGameDefinition } from "@bighouse/game-sdk/server";
+import { GomokuSearch } from "./bot-search";
 import { gomokuTactics } from "./bot-tactics";
 import { baseGameMetadata } from "./metadata";
 import {
@@ -20,9 +22,7 @@ import {
   emptyBoard,
   hasLegalPlacement,
   isOnBoard,
-  linesThrough,
   makesFive,
-  otherStone,
   placementProblem,
   type Board,
   type GomokuStatus,
@@ -175,22 +175,13 @@ export const gomokuDefinition = defineGameDefinition(gameMetadata, {
     return [{ id: TURN_TIMER_ID, kind: "turn_timeout", runAt: status.deadline, payload: { playerId: status.playerId } }];
   },
 
-  getBotDecision(context) {
-    const stage = stageForBotTurn(context);
-    if (!stage) return null;
-    const stone = stoneOf(context.state, context.player.playerId);
-    const { points, tactics } = gomokuTactics(stage.board, stone);
-    const marks = { black: "B", white: "W" };
-    return {
-      instructions: "Choose the strongest Gomoku placement for the side to move. Five or more consecutive stones win. " +
-        "The candidates account for immediate wins and threats. Rank them by follow-up play. In board[y], character x is B (black), W (white), or . (empty). Coordinates start at zero.",
-      state: { sideToMove: stone, tactics, board: stage.board.map(row => row.map(cell => cell ? marks[cell] : ".").join("")) },
-      choices: points.map(placeStone)
-    };
-  },
+  getBotDecision: gomokuDecision,
 
   selectBotAction(context, candidates): GameAction | null {
-    return selectGomokuBotAction(context, candidates);
+    const decision = gomokuDecision(context, candidates);
+    if (!decision || !decision.choices.length) return null;
+    if (decision.choices.length === 1) return decision.choices[0]!;
+    return decision.verification!.rank([])[0] ?? null;
   }
 });
 
@@ -225,9 +216,6 @@ function playerAfter(players: PlayerSeat[], playerId: string): PlayerSeat | unde
   return players[(index + 1) % players.length];
 }
 
-const WIN_SCORE = 100_000;
-const FOUR_SCORE = 10_000;
-
 function stageForBotTurn(context: BotGameContext): GomokuStageState | null {
   const stage = gomokuStage(context.state);
   if (
@@ -244,115 +232,75 @@ function placeStone(point: Point): GameAction {
   return { type: "placeStone", payload: point };
 }
 
-function selectGomokuBotAction(context: BotGameContext, offered?: readonly GameAction[]): GameAction | null {
+function samePlacement(a: GameAction, b: GameAction): boolean {
+  return a.payload.x === b.payload.x && a.payload.y === b.payload.y;
+}
+
+const searchSettings = {
+  high: { depth: 4, probabilities: [1, 0, 0] },
+  medium: { depth: 3, probabilities: [0.8, 0.2, 0] },
+  low: { depth: 2, probabilities: [0.7, 0.25, 0.05] }
+} as const;
+
+function gomokuDecision(context: BotGameContext, offered?: readonly GameAction[]): BotDecision | null {
   const stage = stageForBotTurn(context);
   if (!stage) return null;
   const stone = stoneOf(context.state, context.player.playerId);
-  const opponentStone = otherStone(stone);
-  const difficulty = context.difficulty;
-  const permitted = offered ? offered.map(({ payload }) => payload as Point) : gomokuTactics(stage.board, stone).points;
-  const candidates = nearbyCandidates(stage.board, permitted, difficulty);
-  if (candidates.length === 0) {
-    return null;
-  }
-  const seed = `${context.state.room.roomId}:${context.state.version}:${context.player.playerId}`;
-  if (difficulty === "low") {
-    const center = (BOARD_SIZE - 1) / 2;
-    return placeStone(
-      best(candidates, (c) => -Math.abs(c.x - center) - Math.abs(c.y - center) + stableNoise(seed, c.x, c.y))
-    );
-  }
-
-  // Take a win before blocking one: a five ends the game on the spot.
-  const winningMove = bestThreatMove(stage.board, candidates, stone, WIN_SCORE, seed);
-  if (winningMove) return placeStone(winningMove);
-
-  const winBlock = bestThreatMove(stage.board, candidates, opponentStone, WIN_SCORE, seed);
-  if (winBlock) return placeStone(winBlock);
-
-  if (difficulty === "high") {
-    const fourBlock = bestThreatMove(stage.board, candidates, opponentStone, FOUR_SCORE, seed);
-    if (fourBlock) return placeStone(fourBlock);
-  }
-
-  const defenseWeight = difficulty === "high" ? 0.9 : 0.6;
-  return placeStone(
-    best(
-      candidates,
-      (c) =>
-        movePotential(stage.board, c.x, c.y, stone) +
-        movePotential(stage.board, c.x, c.y, opponentStone) * defenseWeight +
-        centerScore(c.x, c.y) +
-        stableNoise(seed, c.x, c.y)
-    )
-  );
-}
-
-function best(candidates: Point[], score: (candidate: Point) => number): Point {
-  let top = candidates[0]!;
-  let topScore = score(top);
-  for (const candidate of candidates.slice(1)) {
-    const candidateScore = score(candidate);
-    if (candidateScore > topScore) {
-      top = candidate;
-      topScore = candidateScore;
+  const search = new GomokuSearch(stage.board);
+  const patterns = gomokuTactics(stage.board, stone);
+  const forced = patterns.tactics.priority === "complete five now" || patterns.tactics.priority === "block immediate five";
+  const opening = !stage.board.some(row => row.some(cell => cell !== null));
+  const mid = Math.floor(BOARD_SIZE / 2);
+  const pool = forced ? patterns.points : opening ? [{ x: mid, y: mid }] : patterns.legal;
+  const allowed = offered ? pool.filter(p => offered.some(move => samePlacement(placeStone(p), move))) : pool;
+  const shortlist = forced || opening || offered ? allowed.slice() : search.candidates(stone);
+  if (!forced && !offered && patterns.tactics.priority !== "positional play") {
+    // Include the traditional defenses even if a stronger counterattack heads the shortlist.
+    for (const p of patterns.points) {
+      if (!shortlist.some(q => q.x === p.x && q.y === p.y)) shortlist.push(p);
     }
   }
-  return top;
-}
-
-/** Break ties locally near the stones while respecting the same tactical candidates as Clef. */
-function nearbyCandidates(board: Board, permitted: Point[], difficulty: "low" | "medium" | "high"): Point[] {
-  const center = Math.floor(BOARD_SIZE / 2);
-  if (!board.some(row => row.some(stone => stone !== null))) {
-    return permitted.filter(p => p.x === center && p.y === center);
-  }
-  if (difficulty === "low") return permitted;
-  const radius = difficulty === "high" ? 2 : 1;
-  const nearby = permitted.filter(({ x, y }) => {
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (board[y + dy]?.[x + dx]) return true;
+  const choices = allowed.map(placeStone);
+  const { depth, probabilities } = searchSettings[context.difficulty];
+  return {
+    instructions: "Which candidate coordinate is strongest for the side to move? Rank attacks and defenses, including counterattacks that force the opponent to reply. Five or more in a line wins. Coordinates are zero-based board[y][x].",
+    state: {
+      sideToMove: stone,
+      opponentThrees: patterns.tactics.threats ?? [],
+      opponentWinningCells: patterns.tactics.opponentWins ?? [],
+      board: stage.board.map(row => row.map(cell => cell === "black" ? "B" : cell === "white" ? "W" : ".").join(""))
+    },
+    choices,
+    verification: {
+      strategy: {
+        instructions: "Can the side to move safely skip a defensive move this turn and attack? Consider the opponent's strongest reply.",
+        criteria: { attack: "Take the initiative with an attack now.", defend: "Answer the opponent's threat before attacking." }
+      },
+      rankProbabilities: probabilities,
+      rank(proposals, strategy) {
+        const points = shortlist.slice();
+        for (const proposal of proposals) {
+          const point = allowed.find(p => p.x === proposal.payload.x && p.y === proposal.payload.y);
+          if (point && !points.some(p => p.x === point.x && p.y === point.y)) points.push(point);
+        }
+        const before = search.baseline(stone);
+        const ranked = points.map(point => {
+          const move = placeStone(point);
+          const evaluation = search.evaluate(point, stone, depth, before);
+          const suggested = proposals.findIndex(proposal => samePlacement(proposal, move));
+          return {
+            ...evaluation, move,
+            preferred: strategy === (evaluation.attacks ? "attack" : "defend"),
+            proposalRank: suggested === -1 ? proposals.length : suggested
+          };
+        });
+        ranked.sort((a, b) => b.delta - a.delta || b.score - a.score || Number(b.preferred) - Number(a.preferred)
+          || a.proposalRank - b.proposalRank);
+        // Sampling a lower rank must never throw away a searched win or walk into a known loss.
+        if (!ranked.length) return [];
+        const best = ranked[0]!.after;
+        return ranked.filter(move => best === 1 ? move.after === 1 : best === 0 || move.after > 0).map(move => move.move);
       }
     }
-    return false;
-  });
-  return nearby.length ? nearby : permitted;
-}
-
-function bestThreatMove(board: Board, candidates: Point[], stone: Stone, threshold: number, seed: string): Point | null {
-  const threats = candidates.filter((c) => movePotential(board, c.x, c.y, stone) >= threshold);
-  if (threats.length === 0) return null;
-  return best(threats, (c) => movePotential(board, c.x, c.y, stone) + stableNoise(seed, c.x, c.y));
-}
-
-/** Heuristic value of `stone` occupying (x, y): longer and more open lines score higher. */
-function movePotential(board: Board, x: number, y: number, stone: Stone): number {
-  let score = 0;
-  for (const { length, openEnds } of linesThrough(board, x, y, stone)) {
-    if (length >= 5) score += WIN_SCORE;
-    else if (length === 4 && openEnds > 0) score += FOUR_SCORE + openEnds * 1_000;
-    else if (length === 3 && openEnds === 2) score += 1_200;
-    else if (length === 3) score += 350;
-    else if (length === 2 && openEnds === 2) score += 100;
-    else if (length === 2) score += 30;
-    else score += openEnds * 3;
-  }
-  return score;
-}
-
-function centerScore(x: number, y: number): number {
-  const center = (BOARD_SIZE - 1) / 2;
-  return Math.max(0, BOARD_SIZE - Math.abs(x - center) - Math.abs(y - center));
-}
-
-/** Deterministic tie-breaker in [0, 1] so a bot's choice is reproducible for a given room version. */
-function stableNoise(seed: string, x: number, y: number): number {
-  let hash = 2166136261;
-  const input = `${seed}:${x}:${y}`;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) / 0xffffffff;
+  };
 }

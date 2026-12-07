@@ -69,12 +69,12 @@ describe("Clef bot decisions", () => {
     const game = getGameDefinition("gomoku");
     const stageState = game.initialStageState({ room: context.state.room, players: [player], now: 1 });
     const board = stageState.board as Array<Array<string | null>>;
-    for (const x of [1, 2, 3]) board[2]![x] = "white";
+    for (const x of [6, 7, 8]) board[7]![x] = "white";
     const state = { ...context.state, stageState, playerStates: { bot: { stone: "black" } } };
     const run = vi.fn().mockRejectedValue(new Error("offline"));
     const action = await selectBotMove({ run }, game, { ...context, state, difficulty: "low" });
     expect(run).toHaveBeenCalledOnce();
-    expect([{ x: 0, y: 2 }, { x: 4, y: 2 }]).toContainEqual(action?.payload);
+    expect([{ x: 5, y: 7 }, { x: 9, y: 7 }]).toContainEqual(action?.payload);
   });
 
   it("uses the last available rank with two legal moves", async () => {
@@ -101,5 +101,61 @@ describe("Clef bot decisions", () => {
       .mockResolvedValueOnce({ answers: { move: { probabilities: { ...probabilities, move_1: NaN } } } });
     for (let i = 0; i < 3; i++) expect(await select("high")).toEqual(moves[0]);
     expect(fallback).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("verified Gomoku decisions", () => {
+  it.each(["fork", "defend", "offline"] as const)("checks the %s line even when Clef recommends the wrong strategy and cell", async scenario => {
+    const game = getGameDefinition("gomoku");
+    const stageState = game.initialStageState({ room: context.state.room, players: [player], now: 1 });
+    const board = stageState.board as Array<Array<string | null>>;
+    const fork = scenario !== "defend";
+    if (fork) {
+      for (const i of [5, 6, 8]) {
+        board[7]![i] = "black";
+        board[i]![7] = "black";
+      }
+      board[7]![4] = board[4]![7] = "white";
+    } else {
+      board[4]![6] = board[4]![7] = "black";
+    }
+    for (const x of [4, 5, 6]) board[10]![x] = "white";
+    const snapshot = JSON.stringify(board);
+    const state = { ...context.state, stageState, playerStates: { bot: { stone: "black" } } };
+    const run = vi.fn(async (_model: string, input: Record<string, unknown>) => {
+      const { strategy, move } = input.questions as { strategy: { criteria: Record<string, string> }; move: { criteria: Record<string, string> } };
+      expect(Object.keys(strategy.criteria)).toEqual(["attack", "defend"]);
+      if (scenario === "offline") throw new Error("offline");
+      const probabilities = Object.fromEntries(Object.entries(move.criteria).map(([id, value]) => {
+        const { payload } = JSON.parse(value);
+        return [id, payload.x === 3 && payload.y === (fork ? 10 : 4) ? 1 : 0];
+      }));
+      return { answers: { strategy: { choice: fork ? "defend" : "attack" }, move: { probabilities } } };
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const selected = await selectBotMove({ run }, game, { ...context, state });
+    expect(run).toHaveBeenCalledOnce();
+    expect(JSON.stringify(board)).toBe(snapshot);
+    if (fork) expect(selected?.payload).toEqual({ x: 7, y: 7 });
+    else expect([{ x: 3, y: 10 }, { x: 7, y: 10 }]).toContainEqual(selected?.payload);
+  });
+
+  it.each([
+    ["high", 0.999, 0],
+    ["medium", 0.799, 0], ["medium", 0.8, 1],
+    ["low", 0.699, 0], ["low", 0.7, 1], ["low", 0.949, 1], ["low", 0.95, 2]
+  ] as const)("samples %s at %f from the verified ranking", async (difficulty, roll, rank) => {
+    const game = getGameDefinition("gomoku");
+    const stageState = game.initialStageState({ room: context.state.room, players: [player], now: 1 });
+    (stageState.board as Array<Array<string | null>>)[7]![7] = "white";
+    const state = { ...context.state, stageState };
+    const decision = game.getBotDecision!({ ...context, state, difficulty })!;
+    const ranking = [moves[3]!, moves[0]!, moves[1]!];
+    const checked = vi.spyOn(decision.verification!, "rank").mockReturnValue(ranking);
+    vi.spyOn(Math, "random").mockReturnValue(roll);
+    const run = vi.fn().mockResolvedValue({ answers: { strategy: { choice: "defend" }, move: { probabilities } } });
+    const selected = await selectBotMove({ run }, { ...game, getBotDecision: () => ({ ...decision, choices: moves }) }, { ...context, state, difficulty });
+    expect(checked).toHaveBeenCalledWith([moves[2], moves[3], moves[1]], "defend");
+    expect(selected).toEqual(ranking[rank]);
   });
 });
