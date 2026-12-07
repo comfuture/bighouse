@@ -453,6 +453,54 @@ export const tankBattleDefinition = defineGameDefinition(gameMetadata, {
     return [];
   },
 
+  getBotDecision(context) {
+    const turn = botAimingTurn(context);
+    if (!turn) return null;
+    const { shooter, target, stage } = turn;
+    const { items } = tankBattlePlayer(context.state.playerStates[shooter.playerId]);
+    // Scope shows a preview in the client and has the same shot effects as "none".
+    const ammunition: TankItemSelection[] = ["none"];
+    if (items.megaBlast > 0) ammunition.push("megaBlast");
+    if (items.warhead > 0) ammunition.push("warhead");
+
+    // Discretize the game's continuous controls without scoring the shots.
+    const choices: GameAction[] = [];
+    for (const angle of [20, 35, 50, 65, 80]) {
+      for (const power of [20, 35, 50, 65, 80, 95]) {
+        for (const item of ammunition) {
+          choices.push({ type: "fire", payload: { angle, power, item } });
+        }
+      }
+    }
+    return {
+      instructions: [
+        "Choose a Tank Battle move to win the game. Coordinates are pixels with y increasing downward.",
+        "Terrain gives the ground y at each terrainStep along x. Positive wind blows right.",
+        "megaBlast has a wider effect and warhead deals more damage on a direct hit. Special items have limited uses."
+      ].join(" "),
+      state: {
+        shooter: { x: shooter.x, y: shooter.y, health: shooter.health, facing: tankFacing(shooter) },
+        target: { x: target.x, y: target.y, health: target.health },
+        items,
+        terrain: stage.terrain,
+        terrainStep: stage.terrainStep,
+        wind: stage.wind,
+        gravity: stage.gravity,
+        ...(stage.lastShot && {
+          previousShot: {
+            by: stage.lastShot.shooterPlayerId === shooter.playerId ? "self" : "opponent",
+            angle: stage.lastShot.angle,
+            power: stage.lastShot.power,
+            wind: stage.lastShot.wind,
+            result: stage.lastShot.result,
+            impact: stage.lastShot.impact
+          }
+        })
+      },
+      choices
+    };
+  },
+
   selectBotAction(context: BotGameContext): GameAction | null {
     return selectTankBattleBotAction(context);
   }
@@ -643,19 +691,20 @@ const botAimProfiles: Record<BotDifficulty, BotAimProfile> = {
   }
 };
 
-function selectTankBattleBotAction(context: BotGameContext): GameAction | null {
+function botAimingTurn(context: BotGameContext) {
   const stage = tankBattleStage(context.state.stageState);
-  const shooter = stage.tanks.find((tank) => tank.playerId === context.player.playerId);
-  const target = stage.tanks.find((tank) => tank.playerId !== context.player.playerId && tank.health > 0);
-  if (
-    !shooter ||
-    !target ||
-    stage.turn.kind !== "aiming" ||
-    stage.turn.playerId !== shooter.playerId ||
-    context.state.phase !== "active"
-  ) {
+  if (context.state.phase !== "active" || stage.turn.kind !== "aiming" || stage.turn.playerId !== context.player.playerId) {
     return null;
   }
+  const shooter = stage.tanks.find((tank) => tank.playerId === context.player.playerId && tank.health > 0);
+  const target = stage.tanks.find((tank) => tank.playerId !== context.player.playerId && tank.health > 0);
+  return shooter && target ? { stage, shooter, target } : null;
+}
+
+function selectTankBattleBotAction(context: BotGameContext): GameAction | null {
+  const turn = botAimingTurn(context);
+  if (!turn) return null;
+  const { shooter, target, stage } = turn;
   const facing = tankFacing(shooter);
   const profile = botAimProfiles[context.difficulty];
   const noiseSeed = hashSeed(`${stage.terrainSeed}:${stage.turnNumber}:${shooter.playerId}:${context.difficulty}:aim`);

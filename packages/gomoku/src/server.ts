@@ -174,6 +174,25 @@ export const gomokuDefinition = defineGameDefinition(gameMetadata, {
     return [{ id: TURN_TIMER_ID, kind: "turn_timeout", runAt: status.deadline, payload: { playerId: status.playerId } }];
   },
 
+  getBotDecision(context) {
+    const stage = stageForBotTurn(context);
+    if (!stage) return null;
+    const stone = stoneOf(context.state, context.player.playerId);
+    const choices: GameAction[] = [];
+    for (let y = 0; y < BOARD_SIZE; y += 1) {
+      for (let x = 0; x < BOARD_SIZE; x += 1) {
+        if (placementProblem(stage.board, x, y, stone) === null) choices.push(placeStone({ x, y }));
+      }
+    }
+    const marks = { black: "B", white: "W" };
+    return {
+      instructions: "Choose the strongest Gomoku placement for the side to move. Five or more consecutive stones win. " +
+        "In board[y], character x is B (black), W (white), or . (empty). Coordinates start at zero.",
+      state: { sideToMove: stone, board: stage.board.map(row => row.map(cell => cell ? marks[cell] : ".").join("")) },
+      choices
+    };
+  },
+
   selectBotAction(context: BotGameContext): GameAction | null {
     return selectGomokuBotAction(context);
   }
@@ -213,7 +232,7 @@ function playerAfter(players: PlayerSeat[], playerId: string): PlayerSeat | unde
 const WIN_SCORE = 100_000;
 const FOUR_SCORE = 10_000;
 
-function selectGomokuBotAction(context: BotGameContext): GameAction | null {
+function stageForBotTurn(context: BotGameContext): GomokuStageState | null {
   const stage = gomokuStage(context.state);
   if (
     context.state.phase !== "active" ||
@@ -222,7 +241,16 @@ function selectGomokuBotAction(context: BotGameContext): GameAction | null {
   ) {
     return null;
   }
+  return stage;
+}
 
+function placeStone(point: Point): GameAction {
+  return { type: "placeStone", payload: point };
+}
+
+function selectGomokuBotAction(context: BotGameContext): GameAction | null {
+  const stage = stageForBotTurn(context);
+  if (!stage) return null;
   const stone = stoneOf(context.state, context.player.playerId);
   const opponentStone = otherStone(stone);
   const difficulty = context.difficulty;
@@ -231,29 +259,27 @@ function selectGomokuBotAction(context: BotGameContext): GameAction | null {
     return null;
   }
   const seed = `${context.state.room.roomId}:${context.state.version}:${context.player.playerId}`;
-  const place = (point: Point): GameAction => ({ type: "placeStone", payload: { x: point.x, y: point.y } });
-
   if (difficulty === "low") {
     const center = (BOARD_SIZE - 1) / 2;
-    return place(
+    return placeStone(
       best(candidates, (c) => -Math.abs(c.x - center) - Math.abs(c.y - center) + stableNoise(seed, c.x, c.y))
     );
   }
 
   // Take a win before blocking one: a five ends the game on the spot.
   const winningMove = bestThreatMove(stage.board, candidates, stone, WIN_SCORE, seed);
-  if (winningMove) return place(winningMove);
+  if (winningMove) return placeStone(winningMove);
 
   const winBlock = bestThreatMove(stage.board, candidates, opponentStone, WIN_SCORE, seed);
-  if (winBlock) return place(winBlock);
+  if (winBlock) return placeStone(winBlock);
 
   if (difficulty === "high") {
     const fourBlock = bestThreatMove(stage.board, candidates, opponentStone, FOUR_SCORE, seed);
-    if (fourBlock) return place(fourBlock);
+    if (fourBlock) return placeStone(fourBlock);
   }
 
   const defenseWeight = difficulty === "high" ? 0.9 : 0.6;
-  return place(
+  return placeStone(
     best(
       candidates,
       (c) =>

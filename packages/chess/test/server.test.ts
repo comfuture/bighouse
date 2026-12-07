@@ -26,6 +26,30 @@ function baseState(): RoomState {
 }
 
 describe("chess bot player", () => {
+  it("offers every legal promotion to Clef at every difficulty", () => {
+    const state = baseState();
+    const fen = "4k3/P7/8/8/8/8/8/4K3 w - - 0 1";
+    state.stageState = {
+      ...chessDefinition.initialStageState({ room: state.room, players: state.players, now: 1 }),
+      fen
+    };
+    state.playerStates.p1 = { color: "white" };
+    const context = { state, now: 10, player: state.players[0]!, difficulty: "high" as const };
+    const decision = chessDefinition.getBotDecision!(context)!;
+    expect(decision.state.fen).toBe(fen);
+    expect(decision.choices).toHaveLength(9);
+    expect(decision.choices.filter(move => move.payload.from === "a7").map(move => move.payload.promotion).sort())
+      .toEqual(["b", "n", "q", "r"]);
+    for (const choice of decision.choices) {
+      expect(chessDefinition.validateAction(context, {
+        ...choice, playerId: "p1", clientActionId: "candidate", expectedVersion: state.version
+      })).toEqual({ ok: true });
+    }
+    expect(chessDefinition.getBotDecision!({ ...context, difficulty: "low" })).toEqual(decision);
+    expect(chessDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
+    expect(chessDefinition.getBotDecision!({ ...context, now: 900_001 })).toBeNull();
+  });
+
   it("selects legal promotions with a promotion payload", () => {
     const state = baseState();
     state.players[0] = { ...state.players[0]!, kind: "bot", botDifficulty: "high" };

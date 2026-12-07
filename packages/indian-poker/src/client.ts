@@ -5,6 +5,7 @@ import { createGameUi, type GameResultDialogState } from "@bighouse/ui";
 import { resolveGamblerAnimState } from "./animation";
 import { IndianPokerAudioManager } from "./audio";
 import { IndianPokerCanvasRenderer } from "./renderer";
+import { quickWagers } from "./wagers";
 export { gameMetadata } from "./client-metadata";
 
 // ─── View Types ──────────────────────────────────────────────────────────────
@@ -665,20 +666,7 @@ export function createIndianPokerGame(container: HTMLElement, client: IndianPoke
 
   function renderQuickWagers(limit: number): void {
     const view = state.publicView;
-    const presets: { label: string; amount: number }[] = [
-      { label: "Ante", amount: view.ante ?? 1 },
-      { label: "½ Pot", amount: Math.round((view.pot ?? 0) / 2) },
-      { label: "Pot", amount: view.pot ?? 0 },
-      { label: "All In", amount: limit }
-    ];
-    const seen = new Set<number>();
-    dom.quick.innerHTML = presets
-      .map((preset) => ({ ...preset, amount: Math.max(1, Math.min(preset.amount, limit)) }))
-      .filter((preset) => {
-        if (seen.has(preset.amount)) return false;
-        seen.add(preset.amount);
-        return true;
-      })
+    dom.quick.innerHTML = quickWagers(view.ante ?? 1, view.pot ?? 0, limit)
       .map(
         (preset) =>
           `<button type="button" class="ip-quick-button${preset.amount === wager ? " is-active" : ""}" data-wager="${preset.amount}">${preset.label}</button>`

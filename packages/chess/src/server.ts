@@ -267,6 +267,16 @@ export const chessDefinition = defineGameDefinition(gameMetadata, {
     ];
   },
 
+  getBotDecision(context) {
+    const chess = chessForBotTurn(context);
+    if (!chess) return null;
+    return {
+      instructions: "Choose the strongest legal chess move for the side to move in the FEN position.",
+      state: { fen: chess.fen(), history: chess.history() },
+      choices: chess.moves({ verbose: true }).map(chessBotMove)
+    };
+  },
+
   selectBotAction(context: BotGameContext): GameAction | null {
     return selectChessBotAction(context);
   }
@@ -286,44 +296,39 @@ const pieceValues: Record<PieceSymbol, number> = {
   k: 0
 };
 
-function selectChessBotAction(context: BotGameContext): GameAction | null {
+function chessForBotTurn(context: BotGameContext): Chess | null {
   const stage = chessStage(context.state.stageState);
   const turn = turnOf(stage);
   if (
     context.state.phase !== "active" ||
     stage.outcome ||
-    playerIdForTurn(context.state.players, turn) !== context.player.playerId
+    playerIdForTurn(context.state.players, turn) !== context.player.playerId ||
+    colorForPlayer(context.state.playerStates[context.player.playerId]) !== colorName(turn) ||
+    remainingClockMs(stage, colorName(turn), context.now) <= 0
   ) {
     return null;
   }
-  const botColorName = colorForPlayer(context.state.playerStates[context.player.playerId]);
-  if (botColorName !== colorName(turn)) {
-    return null;
-  }
+  return chessFromStage(stage);
+}
 
-  const chess = chessFromStage(stage);
+function chessBotMove(move: Move): GameAction {
+  return { type: "move", payload: verboseMoveRecord(move) };
+}
+
+function selectChessBotAction(context: BotGameContext): GameAction | null {
+  const chess = chessForBotTurn(context);
+  if (!chess) return null;
   const legalMoves = chess.moves({ verbose: true });
   if (legalMoves.length === 0) {
     return null;
   }
 
   const seed = `${context.state.room.roomId}:${context.state.version}:${context.player.playerId}`;
-  const botColor = turn;
   const selected =
     context.difficulty === "low"
       ? pickLowChessMove(legalMoves, seed)
-      : pickScoredChessMove(chess, legalMoves, botColor, context.difficulty === "high" ? 2 : 1, seed);
-  if (!selected) {
-    return null;
-  }
-  return {
-    type: "move",
-    payload: {
-      from: selected.from,
-      to: selected.to,
-      ...(isPromotionPiece(selected.promotion) ? { promotion: selected.promotion } : {})
-    }
-  };
+      : pickScoredChessMove(chess, legalMoves, chess.turn(), context.difficulty === "high" ? 2 : 1, seed);
+  return selected ? chessBotMove(selected) : null;
 }
 
 function pickLowChessMove(moves: Move[], seed: string): Move {

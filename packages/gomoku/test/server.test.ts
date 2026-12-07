@@ -116,6 +116,29 @@ describe("gomoku rules", () => {
 });
 
 describe("gomoku bot player", () => {
+  it("offers Clef every legal cell, excluding occupied cells and forbidden double threes", () => {
+    const { state, stage } = startedState();
+    row(stage, 7, "black", [6, 8]);
+    stage.board[6]![7] = "black";
+    stage.board[8]![7] = "black";
+    const context = { state, now: 10, player: state.players[0]!, difficulty: "medium" as const };
+    const decision = gomokuDefinition.getBotDecision!(context)!;
+    expect(decision.state).toMatchObject({ sideToMove: "black" });
+    const expected = [];
+    for (let y = 0; y < 15; y += 1) {
+      for (let x = 0; x < 15; x += 1) {
+        const action = { type: "placeStone", payload: { x, y } };
+        if (gomokuDefinition.validateAction(context, {
+          ...action, playerId: "p1", clientActionId: "candidate", expectedVersion: state.version
+        }).ok) expected.push(action);
+      }
+    }
+    expect(decision.choices).toEqual(expected);
+    expect(decision.choices).not.toContainEqual({ type: "placeStone", payload: { x: 7, y: 7 } });
+    expect(gomokuDefinition.getBotDecision!({ ...context, difficulty: "low" })).toEqual(decision);
+    expect(gomokuDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
+  });
+
   function botMove(setup: (stage: TestStage) => void) {
     const { state, stage } = startedState();
     state.players[0] = { ...state.players[0]!, kind: "bot", botDifficulty: "high" };

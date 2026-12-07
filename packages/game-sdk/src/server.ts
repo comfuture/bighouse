@@ -134,6 +134,13 @@ export type BotGameContext = GameContext & {
   difficulty: BotDifficulty;
 };
 
+/** Choices for one turn and the game information visible to the acting seat. */
+export type BotDecision = {
+  instructions: string;
+  state: JsonObject;
+  choices: GameAction[];
+};
+
 export type ActionResult = {
   state: RoomState;
   events: GameEvent[];
@@ -171,10 +178,12 @@ export type GameDefinition = GameMetadata & {
   /** Optional stage/spatial interest filter returning recipient playerIds for a public event (undefined = broadcast all). */
   getBroadcastRecipients?(context: GameContext, event: GameEvent): string[] | undefined;
   applyTimer?(context: GameContext, timer: TimerIntent): ActionResult;
+  getBotDecision?(context: BotGameContext): BotDecision | null;
+  /** Local strategy used when model inference is unavailable. */
   selectBotAction?(context: BotGameContext): GameAction | null | undefined;
   /**
    * State every player may see. When the view has a string `currentPlayerId`
-   * and that player is a bot, the host schedules `selectBotAction` for it;
+   * and that player is a bot, the host schedules a bot turn for it;
    * leave the field out while nobody is to move.
    */
   getPublicView(context: GameContext, viewerPlayerId?: string): JsonObject;

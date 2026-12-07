@@ -1,3 +1,4 @@
+import { selectBotMove } from "../core/bot-decision";
 import { requirePlayerTeam, roomTeams } from "../core/teams";
 import { resolvePlayerLimits } from "../core/game-settings";
 import { DurableObject } from "cloudflare:workers";
@@ -1439,22 +1440,26 @@ export class RoomDO extends DurableObject<Env> {
     const definition = getGameDefinition(state.room.gameId);
     const currentPlayerId = this.currentPlayerIdForBotTurn(state, definition, now);
     const player = state.players.find((candidate) => candidate.playerId === playerId);
-    if (!player || !isBotPlayer(player) || currentPlayerId !== player.playerId || !definition.selectBotAction) {
+    if (!player || !isBotPlayer(player) || currentPlayerId !== player.playerId || (!definition.getBotDecision && !definition.selectBotAction)) {
       this.ctx.storage.sql.exec("DELETE FROM timers WHERE id = ?", timer.id);
       return;
     }
 
     const difficulty = botDifficultyFor(player);
-    const selected = definition.selectBotAction({
+    const selected = await selectBotMove(this.env.AI, definition, {
       state: cloneState(state),
       now,
       player,
       difficulty
     });
-    if (!selected) {
-      this.ctx.storage.sql.exec("DELETE FROM timers WHERE id = ?", timer.id);
-      return;
-    }
+    this.ctx.storage.sql.exec("DELETE FROM timers WHERE id = ?", timer.id);
+    if (!selected) return;
+    // While inference was pending the turn clock could expire. Leave its
+    // existing timeout to advance the game, just as for an idle human seat.
+    const submittedAt = Date.now();
+    const expired = definition.nextTimers({ state, now: submittedAt })
+      .some(intent => intent.kind === "turn_timeout" && intent.runAt <= submittedAt);
+    if (expired) return;
 
     const action: ClientGameAction = {
       playerId: player.playerId,
@@ -1463,7 +1468,6 @@ export class RoomDO extends DurableObject<Env> {
       type: selected.type,
       payload: selected.payload
     };
-    this.ctx.storage.sql.exec("DELETE FROM timers WHERE id = ?", timer.id);
     const result = await this.trySubmitAction(action);
     if (!result.ok) {
       console.warn("Bot action rejected", {
@@ -1496,7 +1500,7 @@ export class RoomDO extends DurableObject<Env> {
   }
 
   private nextBotTimers(state: RoomState, definition = getGameDefinition(state.room.gameId), now = Date.now()): TimerIntent[] {
-    if (state.phase !== "active" || state.activeInterruption || !definition.selectBotAction) {
+    if (state.phase !== "active" || state.activeInterruption || (!definition.getBotDecision && !definition.selectBotAction)) {
       return [];
     }
     const currentPlayerId = this.currentPlayerIdForBotTurn(state, definition, now);
