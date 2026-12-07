@@ -14,6 +14,7 @@ import type {
 } from "@bighouse/game-sdk/server";
 import { createGameEventId, defineGameDefinition } from "@bighouse/game-sdk/server";
 import { baseGameMetadata } from "./metadata";
+import { chessBotDecision, pieceValues } from "./bot-decision";
 
 type ChessColor = "white" | "black";
 type PromotionPiece = Extract<PieceSymbol, "q" | "r" | "b" | "n">;
@@ -269,16 +270,11 @@ export const chessDefinition = defineGameDefinition(gameMetadata, {
 
   getBotDecision(context) {
     const chess = chessForBotTurn(context);
-    if (!chess) return null;
-    return {
-      instructions: "Choose the strongest legal chess move for the side to move in the FEN position.",
-      state: { fen: chess.fen(), history: chess.history() },
-      choices: chess.moves({ verbose: true }).map(chessBotMove)
-    };
+    return chess ? chessBotDecision(chess, context.difficulty) : null;
   },
 
-  selectBotAction(context: BotGameContext): GameAction | null {
-    return selectChessBotAction(context);
+  selectBotAction(context, candidates): GameAction | null {
+    return selectChessBotAction(context, candidates);
   }
 });
 
@@ -286,15 +282,6 @@ export const chessGamePlugin = {
   gameMetadata,
   gameDefinition: chessDefinition
 } satisfies ServerGamePlugin;
-
-const pieceValues: Record<PieceSymbol, number> = {
-  p: 100,
-  n: 320,
-  b: 330,
-  r: 500,
-  q: 900,
-  k: 0
-};
 
 function chessForBotTurn(context: BotGameContext): Chess | null {
   const stage = chessStage(context.state.stageState);
@@ -315,10 +302,11 @@ function chessBotMove(move: Move): GameAction {
   return { type: "move", payload: verboseMoveRecord(move) };
 }
 
-function selectChessBotAction(context: BotGameContext): GameAction | null {
+function selectChessBotAction(context: BotGameContext, candidates?: readonly GameAction[]): GameAction | null {
   const chess = chessForBotTurn(context);
   if (!chess) return null;
-  const legalMoves = chess.moves({ verbose: true });
+  const allowed = candidates && new Set(candidates.map(({ payload }) => `${payload.from}${payload.to}${payload.promotion ?? ""}`));
+  const legalMoves = chess.moves({ verbose: true }).filter(move => !allowed || allowed.has(move.lan));
   if (legalMoves.length === 0) {
     return null;
   }

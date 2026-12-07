@@ -138,7 +138,8 @@ export type BotGameContext = GameContext & {
 export type BotDecision = {
   instructions: string;
   state: JsonObject;
-  choices: GameAction[];
+  /** Per-choice facts are visible to the model and are never submitted as action payloads. */
+  choices: Array<GameAction & { facts?: JsonObject }>;
 };
 
 export type ActionResult = {
@@ -180,7 +181,7 @@ export type GameDefinition = GameMetadata & {
   applyTimer?(context: GameContext, timer: TimerIntent): ActionResult;
   getBotDecision?(context: BotGameContext): BotDecision | null;
   /** Local strategy used when model inference is unavailable. */
-  selectBotAction?(context: BotGameContext): GameAction | null | undefined;
+  selectBotAction?(context: BotGameContext, candidates?: readonly GameAction[]): GameAction | null | undefined;
   /**
    * State every player may see. When the view has a string `currentPlayerId`
    * and that player is a bot, the host schedules a bot turn for it;

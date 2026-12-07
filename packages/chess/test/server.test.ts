@@ -45,7 +45,8 @@ describe("chess bot player", () => {
         ...choice, playerId: "p1", clientActionId: "candidate", expectedVersion: state.version
       })).toEqual({ ok: true });
     }
-    expect(chessDefinition.getBotDecision!({ ...context, difficulty: "low" })).toEqual(decision);
+    const low = chessDefinition.getBotDecision!({ ...context, difficulty: "low" })!;
+    expect(low.choices.map(choice => choice.payload)).toEqual(decision.choices.map(choice => choice.payload));
     expect(chessDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
     expect(chessDefinition.getBotDecision!({ ...context, now: 900_001 })).toBeNull();
   });
