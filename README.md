@@ -166,7 +166,7 @@ The application-level string message `ping` receives an automatic `pong` respons
 
 ## Bot moves
 
-Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves available to the bot and the game information its seat can see. The room ranks moves by the probabilities from `@cf/cloudflare/clef`. It samples a rank independently each turn.
+Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves available to the bot and the game information its seat can see. Chess and the card and tank games rank moves by the probabilities from `@cf/cloudflare/clef`. They sample a rank independently each turn. Gomoku uses the verified move ranking described below.
 
 | Difficulty | First | Second | Third |
 | --- | ---: | ---: | ---: |
@@ -180,7 +180,15 @@ Chess evaluates the current move for Low and Medium. High also inspects the oppo
 
 The chess adapter identifies double check, direct king opposition in pawn endings, and the four-piece trébuchet before requesting a decision. A trébuchet is a mutual zugzwang in which the side to move must abandon its pawn's defense.
 
-In Gomoku all difficulties first take a legal five or block the opponent's winning cells, including both ends of an open four and gaps inside a four. Next they defend straight open threes, then broken open threes, preferring defenses that cover multiple threats. A broken three's gap is preferable to an equivalent end block. On a quiet board the bot will create an open four if it can. Clef ranks the legal candidates at the selected priority.
+Gomoku takes an immediate five or restricts play to legal blocks of an immediate five. For a turn with multiple choices, Clef assesses whether it is safe to attack and ranks candidate coordinates in one call. The bot checks the top three suggestions alongside its own attacking and defensive candidates. It plays each on a private board and searches the opponent’s replies. High searches four plies, Medium three and Low two, with up to four extra forced replies. Both colors obey the room’s double-three rule.
+
+The bot estimates the change in winning chances from the current board using the search score and eight seeded continuations played to the end. A draw earns half a point. The estimate gives the search forecast twice the weight of the rollout average. These estimates compare moves within this bot’s experiment and have not been calibrated against human games. For equal changes the bot prefers a faster win or slower loss, then the strategy and coordinates Clef recommended. If the model is unavailable the local candidates go through the same verification. Sampling excludes searched losses when there is a surviving move and keeps searched wins when available.
+
+| Gomoku difficulty | First verified move | Second | Third |
+| --- | ---: | ---: | ---: |
+| High | 100% | 0% | 0% |
+| Medium | 80% | 20% | 0% |
+| Low | 70% | 25% | 5% |
 
 ## Built-In Games
 

@@ -90,18 +90,18 @@ export function gomokuTactics(board: Board, stone: Stone) {
       if (threat) blocks.push(point);
     }
   }
-  if (wins.length) return { points: wins, tactics: { priority: "complete five now" } };
+  if (wins.length) return { legal, points: wins, tactics: { priority: "complete five now" } };
   // Covers both ends of an open four, the sole end of a half-open four,
   // and interior holes that complete five. An open four may already be lost.
-  if (blocks.length) return { points: blocks, tactics: { priority: "block immediate five", opponentWins } };
+  if (blocks.length) return { legal, points: blocks, tactics: { priority: "block immediate five", opponentWins } };
 
   const threats = openThrees(board, opponent);
   if (threats.length) {
     const defenses = threeDefenses(legal, threats);
-    if (defenses.length) return { points: defenses, tactics: { priority: "defend open threes", threats } };
+    if (defenses.length) return { legal, points: defenses, tactics: { priority: "defend open threes", threats } };
   }
   const openFours = legal.filter(({ x, y }) =>
     linesThrough(board, x, y, stone).some(line => line.length === 4 && line.openEnds === 2));
-  if (openFours.length) return { points: openFours, tactics: { priority: "create an open four" } };
-  return { points: legal, tactics: { priority: "positional play", threats, opponentWins } };
+  if (openFours.length) return { legal, points: openFours, tactics: { priority: "create an open four" } };
+  return { legal, points: legal, tactics: { priority: "positional play", threats, opponentWins } };
 }

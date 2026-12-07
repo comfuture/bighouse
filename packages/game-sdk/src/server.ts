@@ -140,6 +140,12 @@ export type BotDecision = {
   state: JsonObject;
   /** Per-choice facts are visible to the model and are never submitted as action payloads. */
   choices: Array<GameAction & { facts?: JsonObject }>;
+  /** Optional game search that checks model proposals before difficulty sampling. */
+  verification?: {
+    strategy: { instructions: string; criteria: Record<string, string> };
+    rank(proposals: readonly GameAction[], strategy?: string): GameAction[];
+    rankProbabilities: readonly [number, number, number];
+  };
 };
 
 export type ActionResult = {

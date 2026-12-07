@@ -135,7 +135,7 @@ describe("gomoku bot player", () => {
     }
     expect(decision.choices).toEqual(expected);
     expect(decision.choices).not.toContainEqual({ type: "placeStone", payload: { x: 7, y: 7 } });
-    expect(gomokuDefinition.getBotDecision!({ ...context, difficulty: "low" })).toEqual(decision);
+    expect(gomokuDefinition.getBotDecision!({ ...context, difficulty: "low" })?.choices).toEqual(expected);
     expect(gomokuDefinition.getBotDecision!({ ...context, player: state.players[1]! })).toBeNull();
   });
 
