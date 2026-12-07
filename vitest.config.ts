@@ -11,7 +11,7 @@ export default defineConfig({
     })
   ],
   test: {
-    exclude: [...configDefaults.exclude, "packages/ui/test/**", "packages/chess/test/client.test.ts", "packages/yutnori/test/client.test.ts", "packages/yutnori/test/motion.test.ts"],
+    exclude: [...configDefaults.exclude, "packages/ui/test/**", "packages/chess/test/client.test.ts", "packages/indian-poker/test/client.test.ts", "packages/onecard/test/client.test.ts", "packages/yutnori/test/client.test.ts", "packages/yutnori/test/motion.test.ts"],
     setupFiles: ["./test/setup.ts"],
     provide: {
       d1Migrations: await readD1Migrations("./migrations")

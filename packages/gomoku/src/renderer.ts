@@ -5,6 +5,7 @@ import {
   GOMOKU_STONE_FRAMES,
   PLACEMENT_RIPPLE_DURATION_SEC,
   STONE_DROP_DURATION_SEC,
+  WINNING_BEAM_DURATION_SEC,
   createAmbientPetals,
   createPlacementBurstParticles,
   createVictoryPetalShower,
@@ -321,6 +322,13 @@ export class GomokuCanvasRenderer {
 
     this.syncCanvasSize();
     this.renderStaticIfIdle();
+  }
+
+  hasPendingMoveOrVictoryEffects(): boolean {
+    if (!this.ctx || !this.shouldRunLoop() || this.cssWidth <= 0 || this.cssHeight <= 0) return false;
+    return this.activeDrops.size > 0 || this.activeRipples.length > 0 ||
+      (this.winningLine !== null && this.clockSec - this.winningStartedAt < WINNING_BEAM_DURATION_SEC) ||
+      this.particles.some(particle => particle.kind !== "ambient");
   }
 
   /**

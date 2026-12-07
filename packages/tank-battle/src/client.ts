@@ -16,6 +16,7 @@ import {
   BARREL_PROJECTILE_SHEET_SPEC,
   CLOUDS_SHEET_SPEC,
   EXPLOSION_SHEET_SPEC,
+  IMPACT_EFFECT_MS,
   ITEM_ICON_FRAME,
   ITEMS_SHEET_SPEC,
   PROJECTILE_FRAME_BY_ITEM,
@@ -25,6 +26,7 @@ import {
   evaluateTankPose,
   resolveTankAnimState,
   selectExplosionFrame,
+  shotPlaybackFrame,
   stepCloudDrift,
   stepWindStreaks,
   type DriftingCloud,
@@ -79,7 +81,7 @@ type ShotAnimation = {
   shot: LastShot;
   startedAt: number;
   baseView: TankBattlePublicView;
-  exploded: boolean;
+  impactStartedAt?: number;
   lastTrailAt: number;
 };
 
@@ -249,7 +251,6 @@ const compactLandscapeQuery = "(orientation: landscape) and (max-height: 520px)"
 const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
 const ANGLE_MIN = 10;
 const ANGLE_MAX = 80;
-const IMPACT_EFFECT_MS = 950;
 const EXPLOSION_ANIM_MS = 520;
 const FIRE_POSE_MS = 420;
 const HIT_POSE_MS = 460;
@@ -291,8 +292,16 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
   let scene: TankBattleScene;
   let game: Phaser.Game;
   let chatOpen = false;
-  const startPhaser = (layout: TankBattleLayout, localState?: TankBattleLocalState): void => {
-    scene = new TankBattleScene(() => client, layout, localState);
+  let destroyed = false;
+  let layout = layoutMedia.matches ? compactLandscapeLayout : standardLayout;
+  const gameUi = createGameUi(container, context, context);
+  const syncPresentation = (): void => {
+    if (destroyed) return;
+    syncResultDialog(gameUi, client, scene.hasPendingPresentation);
+    if (!scene.hasPendingPresentation) handleLayoutChange();
+  };
+  const startPhaser = (localState?: TankBattleLocalState): void => {
+    scene = new TankBattleScene(() => client, layout, () => queueMicrotask(syncPresentation), localState);
     game = new Phaser.Game({
       type: Phaser.AUTO,
       parent: surface,
@@ -310,21 +319,23 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
     });
     if (chatOpen && game.input.keyboard) game.input.keyboard.enabled = false;
   };
-  startPhaser(layoutMedia.matches ? compactLandscapeLayout : standardLayout);
-  const gameUi = createGameUi(container, context, context);
-  syncResultDialog(gameUi, client);
   const handleChatOpenChange = (event: Event): void => {
     chatOpen = (event as CustomEvent<{ open: boolean }>).detail.open;
     if (game.input.keyboard) game.input.keyboard.enabled = !chatOpen;
   };
   container.addEventListener("bighouse-chat-open-change", handleChatOpenChange);
-  const handleLayoutChange = (event: MediaQueryListEvent): void => {
+  const handleLayoutChange = (): void => {
+    const nextLayout = layoutMedia.matches ? compactLandscapeLayout : standardLayout;
+    if (layout === nextLayout || scene.hasPendingPresentation) return;
+    layout = nextLayout;
     const localState = scene.captureLocalState();
     scene.prepareDestroy();
     game.destroy(true, false);
     surface.replaceChildren();
-    startPhaser(event.matches ? compactLandscapeLayout : standardLayout, localState);
+    startPhaser(localState);
   };
+  startPhaser();
+  syncPresentation();
   layoutMedia.addEventListener("change", handleLayoutChange);
   container.classList.add("tank-battle-host");
 
@@ -333,10 +344,11 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
       const previous = client;
       client = toTankBattleClient({ ...context, ...nextContext }, callbacks, previous);
       gameUi.update(nextContext);
-      syncResultDialog(gameUi, client);
       scene.applySnapshot(client, previous);
+      syncPresentation();
     },
     destroy() {
+      destroyed = true;
       container.classList.remove("tank-battle-host");
       layoutMedia.removeEventListener("change", handleLayoutChange);
       container.removeEventListener("bighouse-chat-open-change", handleChatOpenChange);
@@ -399,6 +411,7 @@ class TankBattleScene extends Phaser.Scene {
   private readonly tankFireTimes = new Map<string, number>();
   private readonly tankHitTimes = new Map<string, number>();
   private readonly shownDamageShotIds = new Set<number>();
+  private readonly damageLabels = new Set<Phaser.GameObjects.Text>();
   private seenShotId: number | undefined;
   private playedOutcomeKey: string | undefined;
   private lastUiSecond = -1;
@@ -414,16 +427,31 @@ class TankBattleScene extends Phaser.Scene {
   private reducedMotionMedia?: MediaQueryList;
   private handleReducedMotionChange?: (event: MediaQueryListEvent) => void;
 
-  constructor(getClient: () => TankBattleClient, layout: TankBattleLayout, localState?: TankBattleLocalState) {
+  constructor(
+    getClient: () => TankBattleClient,
+    layout: TankBattleLayout,
+    private readonly onPresentationComplete: () => void,
+    localState?: TankBattleLocalState
+  ) {
     super({ key: "tank-battle" });
     this.getClient = getClient;
     this.layout = layout;
+    const view = getClient().publicView;
+    this.seenShotId = view.lastShot?.id;
+    if (view.lastShot?.resolved) this.shownDamageShotIds.add(view.lastShot.id);
+    if (view.roomPhase === "active" && view.lastShot && !view.lastShot.resolved) {
+      this.shotAnimationQueue.push({ shot: view.lastShot, baseView: clonePublicView(view) });
+    }
     if (localState) {
       this.selectedItem = localState.selectedItem;
       this.angle = localState.angle;
       this.power = localState.power;
       this.lastOwnShotPower = localState.lastOwnShotPower;
     }
+  }
+
+  get hasPendingPresentation(): boolean {
+    return Boolean(this.shotAnimation || this.shotAnimationQueue.length || this.damageLabels.size);
   }
 
   captureLocalState(): TankBattleLocalState {
@@ -482,7 +510,8 @@ class TankBattleScene extends Phaser.Scene {
     const initialView = this.getClient().publicView;
     this.initialTerrain = [...initialView.terrain];
     const initialShot = initialView.lastShot;
-    this.seenShotId = initialShot?.id;
+    const queued = this.shotAnimationQueue.shift();
+    if (queued) this.beginShotAnimation(queued);
     if (initialShot?.shooterPlayerId === this.getClient().playerId) {
       this.lastOwnShotPower = initialShot.power;
     }
@@ -521,7 +550,6 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   applySnapshot(next: TankBattleClient, previous: TankBattleClient): void {
-    if (!this.sys.isActive()) return;
     if (next.version !== previous.version) {
       this.awaitingSnapshot = false;
     } else if (
@@ -540,6 +568,15 @@ class TankBattleScene extends Phaser.Scene {
       this.shownDamageShotIds.clear();
       this.playedOutcomeKey = undefined;
       if (previous.publicView.lastShot && next.publicView.turnNumber <= 1) {
+        this.shotAnimationQueue.length = 0;
+        this.shotAnimation = undefined;
+        this.projectileSprite?.setVisible(false);
+        this.stopFlightAudio();
+        for (const label of this.damageLabels) {
+          this.tweens.killTweensOf(label);
+          label.destroy();
+        }
+        this.damageLabels.clear();
         this.lastOwnShotPower = undefined;
         this.power = 55;
         this.angle = 45;
@@ -556,12 +593,14 @@ class TankBattleScene extends Phaser.Scene {
         shot,
         baseView: clonePublicView(previous.publicView)
       };
-      if (this.shotAnimation) {
+      if (!this.sys.isActive() || this.shotAnimation) {
         this.shotAnimationQueue.push(nextAnimation);
       } else {
         this.beginShotAnimation(nextAnimation);
       }
     }
+
+    if (!this.sys.isActive()) return;
 
     // Show authoritative damage popups & hit reactions as soon as resolved shot arrives
     if (shot?.resolved && shot.damage.length > 0 && !this.shownDamageShotIds.has(shot.id) && !this.shotAnimation) {
@@ -569,7 +608,7 @@ class TankBattleScene extends Phaser.Scene {
     }
 
     // Play victory/defeat fanfare once match ends (after replay finishes or immediately if already finished)
-    if (next.publicView.result && !this.shotAnimation) {
+    if (next.publicView.result && !this.hasPendingPresentation) {
       this.playMatchOutcomeSound(next);
     }
 
@@ -961,7 +1000,7 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   private beginShotAnimation(animation: QueuedShotAnimation, startedAt = performance.now()): void {
-    this.shotAnimation = { ...animation, startedAt, exploded: false, lastTrailAt: 0 };
+    this.shotAnimation = { ...animation, startedAt, lastTrailAt: 0 };
     this.tankFireTimes.set(animation.shot.shooterPlayerId, this.time.now);
     this.spawnMuzzleFlash(animation.shot, animation.baseView);
     if (this.soundingShotId !== animation.shot.id) {
@@ -1351,7 +1390,7 @@ class TankBattleScene extends Phaser.Scene {
     const estimatedServerTime = client.serverTime + (performance.now() - client.receivedAt);
     const seconds = view.turnDeadline ? Math.max(0, Math.ceil((view.turnDeadline - estimatedServerTime) / 1000)) : undefined;
     if (this.shotAnimation) {
-      this.statusText?.setText(this.shotAnimation.exploded ? "폭발 충격과 잔해가 가라앉는 중" : "포탄 비행 중");
+      this.statusText?.setText(this.shotAnimation.impactStartedAt !== undefined ? "폭발 충격과 잔해가 가라앉는 중" : "포탄 비행 중");
     } else if (view.result) {
       this.statusText?.setText(view.result === "draw" ? "동시 격파 — 무승부" : view.winnerPlayerId === client.playerId ? "승리!" : "패배");
     } else if (view.roomPhase !== "active") {
@@ -1547,11 +1586,9 @@ class TankBattleScene extends Phaser.Scene {
   private updateShotAnimation(time: number): void {
     const animation = this.shotAnimation;
     if (!animation) return;
-    const serverReplayDuration = clamp(animation.shot.replayDurationMs || 1_900, 900, 4_500);
-    const impactDuration = animation.shot.impact ? IMPACT_EFFECT_MS : 0;
-    const flightDuration = Math.max(700, serverReplayDuration - impactDuration);
-    const elapsed = time - animation.startedAt;
-    const flightProgress = clamp(elapsed / flightDuration, 0, 1);
+    const { flightProgress, impactStartedAt, complete } = shotPlaybackFrame(
+      time, animation.startedAt, animation.shot.replayDurationMs, Boolean(animation.shot.impact), animation.impactStartedAt
+    );
     const point = pointAlongPath(animation.shot.trajectory, flightProgress);
 
     if (point && flightProgress < 1 && this.projectileSprite) {
@@ -1576,8 +1613,8 @@ class TankBattleScene extends Phaser.Scene {
       this.projectileSprite?.setVisible(false);
     }
 
-    if (flightProgress >= 1 && !animation.exploded) {
-      animation.exploded = true;
+    if (impactStartedAt !== undefined && animation.impactStartedAt === undefined) {
+      animation.impactStartedAt = impactStartedAt;
       this.audio.stopFlight();
       if (animation.shot.impact) {
         this.playExplosion(animation.shot);
@@ -1585,23 +1622,21 @@ class TankBattleScene extends Phaser.Scene {
       this.renderStatus();
     }
 
-    if (elapsed >= flightDuration + impactDuration) {
+    if (complete) {
       this.shotAnimation = undefined;
       this.projectileSprite?.setVisible(false);
       this.stopFlightAudio();
 
       const latestClient = this.getClient();
       const latestShot = latestClient.publicView.lastShot;
-      if (latestShot?.resolved && latestShot.damage.length > 0 && !this.shownDamageShotIds.has(latestShot.id)) {
+      if (latestShot?.id === animation.shot.id && latestShot.resolved && latestShot.damage.length > 0 && !this.shownDamageShotIds.has(latestShot.id)) {
         this.presentShotDamage(latestShot, latestClient.publicView);
-      }
-      if (latestClient.publicView.result) {
-        this.playMatchOutcomeSound(latestClient);
       }
 
       const nextAnimation = this.shotAnimationQueue.shift();
       if (nextAnimation) this.beginShotAnimation(nextAnimation, time);
       this.renderAll();
+      this.finishPresentationIfIdle();
     }
   }
 
@@ -1736,15 +1771,26 @@ class TankBattleScene extends Phaser.Scene {
         strokeThickness: 5
       }).setOrigin(0.5).setDepth(13);
 
+      this.damageLabels.add(text);
       this.tweens.add({
         targets: text,
         y: text.y - 44,
         alpha: 0,
         duration: 1_150,
         ease: "Cubic.Out",
-        onComplete: () => text.destroy()
+        onComplete: () => {
+          this.damageLabels.delete(text);
+          text.destroy();
+          this.finishPresentationIfIdle();
+        }
       });
     }
+  }
+
+  private finishPresentationIfIdle(): void {
+    if (this.hasPendingPresentation) return;
+    this.playMatchOutcomeSound(this.getClient());
+    this.onPresentationComplete();
   }
 
   private playMatchOutcomeSound(client: TankBattleClient): void {
@@ -1949,7 +1995,7 @@ class TankBattleScene extends Phaser.Scene {
     this.flightSafetyTimer?.remove(false);
     this.flightSafetyTimer = this.time.delayedCall(5_000, () => this.stopFlightAudio());
     void this.audio.resume().then((ready) => {
-      if (!ready || this.soundingShotId !== shotId || this.shotAnimation?.exploded) return;
+      if (!ready || this.soundingShotId !== shotId || this.shotAnimation?.impactStartedAt !== undefined) return;
       this.audio.playLaunch();
       this.audio.playFlight();
     });
@@ -2003,10 +2049,10 @@ function toTankBattleClient(
   };
 }
 
-function syncResultDialog(gameUi: MountedGameUi, client: TankBattleClient): void {
+function syncResultDialog(gameUi: MountedGameUi, client: TankBattleClient, presentingShot: boolean): void {
   const view = client.publicView;
   const finished = view.roomPhase === "finished" && Boolean(view.result);
-  if (!finished) {
+  if (!finished || presentingShot) {
     gameUi.setResult({ open: false, title: "", message: "" });
     return;
   }

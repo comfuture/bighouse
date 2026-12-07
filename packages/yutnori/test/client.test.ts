@@ -11,6 +11,7 @@ import {
   validPlanSuggestions,
   validSuggestions
 } from "../src/client";
+import { YutBoardFxCanvas } from "../src/fx-canvas";
 import { getLegalMoves } from "../src/board";
 import type { YutnoriPublicView } from "../src/types";
 vi.mock("../src/scene", () => ({ createThrowScene: () => ({ show: vi.fn(), destroy: vi.fn() }) }));
@@ -280,6 +281,27 @@ describe("yutnori game client", () => {
     const dialog = container.querySelector("bighouse-game-result-dialog") as HTMLElement & { state: { open: boolean } };
     expect(dialog.state.open).toBe(false);
     vi.advanceTimersByTime(1050);
+    expect(dialog.state.open).toBe(true);
+  });
+  it("waits for the victory shower that starts after the winning piece lands", () => {
+    let showerPlaying = false;
+    vi.spyOn(YutBoardFxCanvas.prototype, "emitVictory").mockImplementation(() => { showerPlaying = true; });
+    vi.spyOn(YutBoardFxCanvas.prototype, "playingBurst", "get").mockImplementation(() => showerPlaying);
+    const context = fixture();
+    const { container, game } = mount(context);
+    const finished = { ...context, version: 2, phase: "finished" as const, publicView: {
+      ...context.publicView, winnerTeamId: "A",
+      lastMoveSequence: { sequenceId: "win", startedAt: now, durationMs: 1000, moves: [] }
+    } };
+    game.update(finished);
+    const dialog = container.querySelector("bighouse-game-result-dialog") as HTMLElement & { state: { open: boolean } };
+    expect(dialog.state.open).toBe(false);
+    vi.advanceTimersByTime(1050);
+    expect(showerPlaying).toBe(true);
+    expect(dialog.state.open).toBe(false);
+    game.update({ ...finished, rematchRequests: ["a"] });
+    showerPlaying = false;
+    vi.advanceTimersByTime(50);
     expect(dialog.state.open).toBe(true);
   });
   it("shows three crosses only on round faces and a red dot only on the marked flat face", () => {

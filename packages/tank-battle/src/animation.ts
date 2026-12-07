@@ -276,6 +276,28 @@ export function evaluateTankPose(
   };
 }
 
+export const IMPACT_EFFECT_MS = 950;
+
+/** Keep the full impact visible even if the first frame after flight arrives late. */
+export function shotPlaybackFrame(
+  time: number,
+  startedAt: number,
+  replayDurationMs: number,
+  hasImpact: boolean,
+  previousImpactStart?: number
+) {
+  const replayDuration = Math.min(4_500, Math.max(900, replayDurationMs || 1_900));
+  const impactDuration = hasImpact ? IMPACT_EFFECT_MS : 0;
+  const flightDuration = Math.max(700, replayDuration - impactDuration);
+  const flightProgress = clamp01((time - startedAt) / flightDuration);
+  const impactStartedAt = previousImpactStart ?? (flightProgress >= 1 ? time : undefined);
+  return {
+    flightProgress,
+    impactStartedAt,
+    complete: impactStartedAt !== undefined && time - impactStartedAt >= impactDuration
+  };
+}
+
 /**
  * Selects the explosion sprite-sheet frame index (0..7) for a given elapsed time.
  */

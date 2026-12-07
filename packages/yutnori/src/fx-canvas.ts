@@ -263,6 +263,10 @@ export class YutBoardFxCanvas {
     }
   }
 
+  get playingBurst(): boolean {
+    return this.shouldRun() && this.width > 0 && this.height > 0 && this.burstParticles.length > 0;
+  }
+
   emitVictory(teamId: TeamId): void {
     if (!this.shouldRun()) return;
     this.resize();

@@ -60,7 +60,7 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
     update(nextContext) {
       instance.update(toChessClient({ ...context, ...nextContext }));
       gameUi.update(nextContext);
-      gameUi.setResult(chessResultDialogState(nextContext));
+      gameUi.setResult(chessResultDialogState(nextContext), instance.resultPresentationComplete);
     },
     destroy() {
       gameUi.destroy();
@@ -505,6 +505,10 @@ export function createChessGame(container: HTMLElement, client: ChessClient) {
   render();
 
   return {
+    resultPresentationComplete() {
+      return !fxRenderer.hasPendingMoveOrVictoryEffects() &&
+        !checkOverlay.getAnimations?.().some(animation => animation.playState === "running");
+    },
     update(input: Omit<ChessClient, "sendAction" | "requestPlayAgain" | "leaveFinishedGame">) {
       const sameVersion = state.version === input.version;
       // Chat, presence and error updates repeat the last snapshot's server time.
@@ -523,6 +527,10 @@ export function createChessGame(container: HTMLElement, client: ChessClient) {
       state.publicView = input.publicView;
       state.privateView = input.privateView;
       const nextLastMoveKey = moveKey(input.publicView);
+      // Rematch votes also advance the room version; rebuilding the board would cancel the last move.
+      if (input.publicView.result && resultKey(input.publicView) === seenResultKey && nextLastMoveKey === seenLastMoveKey) {
+        return;
+      }
       pendingMoveAnimationKey = nextLastMoveKey && nextLastMoveKey !== seenLastMoveKey ? nextLastMoveKey : undefined;
       seenLastMoveKey = nextLastMoveKey;
       selected = undefined;

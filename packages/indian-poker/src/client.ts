@@ -70,6 +70,7 @@ export type IndianPokerClient = {
 
 export type IndianPokerGameInstance = {
   update(input: Omit<IndianPokerClient, "sendAction">): void;
+  isSettlementComplete(): boolean;
   destroy(): void;
 };
 
@@ -127,7 +128,7 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
     update(nextContext) {
       instance.update(toIndianPokerClient({ ...context, ...nextContext }));
       gameUi.update(nextContext);
-      gameUi.setResult(indianPokerResultDialogState(nextContext));
+      gameUi.setResult(indianPokerResultDialogState(nextContext), instance.isSettlementComplete);
     },
     destroy() {
       gameUi.destroy();
@@ -358,6 +359,12 @@ export function createIndianPokerGame(container: HTMLElement, client: IndianPoke
     delayedTimers.add(id);
   }
 
+  function clearSettlement(): void {
+    for (const timerId of delayedTimers) window.clearTimeout(timerId);
+    delayedTimers.clear();
+    renderer.clearChipFlights();
+  }
+
   function unlockAudio(): void {
     void audio.unlock();
   }
@@ -481,7 +488,7 @@ export function createIndianPokerGame(container: HTMLElement, client: IndianPoke
   function render(): void {
     const view = state.publicView;
     const opponent = opponentId();
-    const waiting = view.roomPhase !== "active" || view.phase === "idle";
+    const waiting = (view.roomPhase !== "active" && view.roomPhase !== "finished") || view.phase === "idle";
 
     renderMuteButton();
 
@@ -879,6 +886,9 @@ export function createIndianPokerGame(container: HTMLElement, client: IndianPoke
       state.privateView = input.privateView;
 
       if (before) {
+        if (before.round !== input.publicView.round || (before.phase === "gameOver" && input.publicView.phase !== "gameOver")) {
+          clearSettlement();
+        }
         triggerTransitionFx(before, state.publicView);
         if (before.round !== state.publicView.round && state.publicView.round > 0) {
           showToast(`Round ${state.publicView.round}: cards on foreheads`);
@@ -891,12 +901,14 @@ export function createIndianPokerGame(container: HTMLElement, client: IndianPoke
       previousPublicView = state.publicView;
       render();
     },
+    isSettlementComplete() {
+      const flippingCard = dom.myCard.querySelector(".is-flipping");
+      const isFlipping = flippingCard?.getAnimations?.().some((animation) => animation.playState === "running" || animation.pending);
+      return delayedTimers.size === 0 && !renderer.hasChipFlights() && !isFlipping;
+    },
     destroy() {
       if (toastTimer) window.clearTimeout(toastTimer);
-      for (const timerId of delayedTimers) {
-        window.clearTimeout(timerId);
-      }
-      delayedTimers.clear();
+      clearSettlement();
       surface.removeEventListener("pointerdown", onFirstGesture);
       surface.removeEventListener("keydown", onFirstGesture);
       renderer.destroy();

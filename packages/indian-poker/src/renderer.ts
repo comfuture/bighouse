@@ -305,6 +305,14 @@ export class IndianPokerCanvasRenderer {
     this.syncLoopState();
   }
 
+  hasChipFlights(): boolean {
+    return this.flyingChips.length > 0 && this.rafId !== null && this.ctx !== null;
+  }
+
+  clearChipFlights(): void {
+    this.flyingChips = [];
+  }
+
   private shouldAnimate(): boolean {
     if (this.destroyed || this.docHidden || this.contentSkipped || this.offscreen) {
       return false;

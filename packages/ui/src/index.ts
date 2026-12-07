@@ -22,7 +22,8 @@ export type { GameModalState, GameResultDialogState };
 
 export type MountedGameUi = {
   update(snapshot: GameClientSnapshot): void;
-  setResult(state: GameResultDialogState): void;
+  /** Delay opening a live result until its final presentation has finished. */
+  setResult(state: GameResultDialogState, presentationComplete?: () => boolean): void;
   setNotice(state: GameModalState): void;
   destroy(): void;
 };
@@ -85,7 +86,25 @@ export function createGameUi(container: HTMLElement, snapshot: GameClientSnapsho
   listen(result, "bighouse-rematch", (() => actions.requestPlayAgain()) as EventListener);
   listen(result, "bighouse-leave-finished", (() => actions.leaveFinishedGame()) as EventListener);
 
+  let phase = snapshot.phase;
+  let resultNotBefore = 0;
+  let pendingResult: GameResultDialogState | undefined;
+  let resultFrame: number | undefined;
+  function cancelPendingResult(): void {
+    if (resultFrame !== undefined) cancelAnimationFrame(resultFrame);
+    resultFrame = undefined;
+    pendingResult = undefined;
+  }
+
   const update = (next: GameClientSnapshot): void => {
+    // Give static final boards (including reduced motion) a moment on screen.
+    // Longer effects run concurrently with this minimum viewing time.
+    if (phase === "active" && next.phase === "finished") resultNotBefore = performance.now() + 800;
+    if (next.phase !== "finished") {
+      resultNotBefore = 0;
+      cancelPendingResult();
+    }
+    phase = next.phase;
     roomControls.snapshot = next;
     gameControls.snapshot = next;
     chat.enabled = (next.phase === "waiting" || next.phase === "active" || next.phase === "finished") && !next.room.activeInterruption;
@@ -101,9 +120,29 @@ export function createGameUi(container: HTMLElement, snapshot: GameClientSnapsho
 
   return {
     update,
-    setResult(state) { result.state = state; },
+    setResult(state, presentationComplete) {
+      if (!state.open || result.state.open) {
+        cancelPendingResult();
+        result.state = state;
+        return;
+      }
+      pendingResult = state;
+      // Keep the latest rematch state without restarting the presentation.
+      if (resultFrame !== undefined) return;
+      const revealWhenReady = () => {
+        if (performance.now() < resultNotBefore || presentationComplete?.() === false) {
+          resultFrame = requestAnimationFrame(revealWhenReady);
+        } else {
+          resultFrame = undefined;
+          if (pendingResult) result.state = pendingResult;
+          pendingResult = undefined;
+        }
+      };
+      revealWhenReady();
+    },
     setNotice(state) { notice.state = state; },
     destroy() {
+      cancelPendingResult();
       listeners.forEach(([target, name, listener]) => target.removeEventListener(name, listener));
       roomControls.remove();
       chat.remove();

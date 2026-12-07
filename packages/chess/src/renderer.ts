@@ -314,6 +314,14 @@ export class ChessFxRenderer {
     this.ensureLoop();
   }
 
+  /** Check embers and the king's pulsing halo continue for as long as the king is in check. */
+  hasPendingMoveOrVictoryEffects(): boolean {
+    if (!this.ctx || this.destroyed || prefersReducedMotion() || this.width <= 0 || this.height <= 0 ||
+        this.skippedOffscreen || this.hiddenTab) return false;
+    return this.travels.length > 0 || this.bursts.length > 0 || this.promoBeams.length > 0 ||
+      this.victoryBannerTime >= 0 || this.particles.some(particle => particle.kind !== "ember");
+  }
+
   private hasActiveWork(): boolean {
     return (
       this.travels.length > 0 ||

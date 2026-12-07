@@ -1039,7 +1039,7 @@ export function createOneCardGame(container: HTMLElement, client: OneCardClient)
       primaryLabel: iRequested ? "Waiting..." : "Play again",
       primaryDisabled: iRequested,
       secondaryLabel: "Leave"
-    });
+    }, () => flightElements.length === 0 && localDrawReveal === null);
   }
 
   render();
@@ -1053,13 +1053,17 @@ export function createOneCardGame(container: HTMLElement, client: OneCardClient)
       if (state.version === input.version) return;
       const oldPub = state.publicView;
       const newPub = input.publicView;
+      if (oldPub.winnerPlayerId && !newPub.winnerPlayerId) {
+        clearFlightAnimations();
+        clearLocalDrawReveal(false);
+      }
       const directionChanged =
         oldPub?.turnDirection !== undefined &&
         newPub?.turnDirection !== undefined &&
         oldPub.turnDirection !== newPub.turnDirection;
 
       // Track card play transition for SFX + VFX + opponent card flight
-      if (oldPub && newPub && newPub.discardPile.length > oldPub.discardPile.length) {
+      if (!oldPub.winnerPlayerId && newPub.discardPile.length > oldPub.discardPile.length) {
         const topPlayed = newPub.discardPile[newPub.discardPile.length - 1]!;
         const actorId = oldPub.currentPlayerId;
         const playedRank = rankOf(topPlayed);
@@ -1105,7 +1109,7 @@ export function createOneCardGame(container: HTMLElement, client: OneCardClient)
       }
 
       // Track card draw transition
-      const draw = oldPub && newPub ? findDrawFromSnapshot(oldPub, newPub) : null;
+      const draw = oldPub.winnerPlayerId ? null : findDrawFromSnapshot(oldPub, newPub);
       if (draw && deckEl) {
         audio.playSfx(draw.count > 1 || draw.wasAttack ? "sfx_card_bundle" : "sfx_card_draw", 0.05);
         const targetEl = getPlayerTargetElement(draw.playerId);

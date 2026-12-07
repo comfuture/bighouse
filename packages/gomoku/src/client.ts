@@ -41,7 +41,7 @@ export function mountGame(container: HTMLElement, context: GameClientContext): M
     update(nextContext) {
       board.update(toGomokuView(nextContext));
       gameUi.update(nextContext);
-      gameUi.setResult(gomokuResultDialogState(nextContext));
+      gameUi.setResult(gomokuResultDialogState(nextContext), board.resultPresentationComplete);
     },
     destroy() {
       gameUi.destroy();
@@ -54,7 +54,7 @@ function createGomokuBoard(
   container: HTMLElement,
   initialView: GomokuView,
   placeStone: (point: Point) => void
-): { update(view: GomokuView): void; destroy(): void } {
+) {
   let view = initialView;
   // Local clock reading at which the current turn runs out, set from each fresh snapshot.
   let turnEndsAt = turnEndFor(view);
@@ -269,7 +269,8 @@ function createGomokuBoard(
   const countdown = window.setInterval(renderStatus, 500);
 
   return {
-    update(next) {
+    resultPresentationComplete: () => !renderer.hasPendingMoveOrVictoryEffects(),
+    update(next: GomokuView) {
       // The host also calls this for chat and presence with the same snapshot; only a new version changes the board.
       if (next.version === view.version) return;
       const prev = view;
