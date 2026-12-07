@@ -176,6 +176,12 @@ Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves
 
 With two options, a third-rank draw selects the second move. A forced move plays immediately. If inference fails or times out, the game uses its existing local bot strategy for that turn.
 
+Chess evaluates the current move for Low and Medium. High also inspects the opponent's legal checks, mates and captures, including immediate recaptures. It takes mate in one when available and gives Clef alternatives to moves that allow an immediate mate or lose at least a knight (320 centipawns) in a short exchange. When a threat is unavoidable, the remaining legal defenses still go to the model. The same candidate restrictions apply to the local chess fallback.
+
+The chess adapter identifies double check, direct king opposition in pawn endings, and the four-piece trébuchet before requesting a decision. A trébuchet is a mutual zugzwang in which the side to move must abandon its pawn's defense.
+
+In Gomoku all difficulties first take a legal five or block the opponent's winning cells, including both ends of an open four and gaps inside a four. Next they defend straight open threes, then broken open threes, preferring defenses that cover multiple threats. A broken three's gap is preferable to an equivalent end block. On a quiet board the bot will create an open four if it can. Clef ranks the legal candidates at the selected priority.
+
 ## Built-In Games
 
 `gomoku`

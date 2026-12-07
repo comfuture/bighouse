@@ -14,7 +14,7 @@ export type Point = { x: number; y: number };
 
 export const BOARD_SIZE = 15;
 
-const DIRECTIONS = [
+export const DIRECTIONS = [
   [1, 0],
   [0, 1],
   [1, 1],
@@ -69,6 +69,20 @@ export function linesThrough(board: Board, x: number, y: number, stone: Stone): 
 
 export function makesFive(board: Board, x: number, y: number, stone: Stone): boolean {
   return linesThrough(board, x, y, stone).some((line) => line.length >= 5);
+}
+
+/** Four-stone threat that the given empty square would complete. */
+export function fourThreatAt(board: Board, x: number, y: number, stone: Stone): string | undefined {
+  const placement = { x, y, stone };
+  for (const [dx, dy] of DIRECTIONS) {
+    const forward = runFrom(board, placement, dx, dy);
+    const backward = runFrom(board, placement, -dx, -dy);
+    if (forward.length + backward.length < 4) continue;
+    const run = forward.length >= 4 ? forward : backward;
+    if (run.length >= 4) return run.end === null ? "open four" : "one-ended four";
+    return "broken four";
+  }
+  return undefined;
 }
 
 export function createsDoubleThree(board: Board, x: number, y: number, stone: Stone): boolean {

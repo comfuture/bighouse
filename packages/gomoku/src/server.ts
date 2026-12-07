@@ -13,6 +13,7 @@ import type {
   ValidationResult
 } from "@bighouse/game-sdk/server";
 import { createGameEventId, defineGameDefinition } from "@bighouse/game-sdk/server";
+import { gomokuTactics } from "./bot-tactics";
 import { baseGameMetadata } from "./metadata";
 import {
   BOARD_SIZE,
@@ -178,23 +179,18 @@ export const gomokuDefinition = defineGameDefinition(gameMetadata, {
     const stage = stageForBotTurn(context);
     if (!stage) return null;
     const stone = stoneOf(context.state, context.player.playerId);
-    const choices: GameAction[] = [];
-    for (let y = 0; y < BOARD_SIZE; y += 1) {
-      for (let x = 0; x < BOARD_SIZE; x += 1) {
-        if (placementProblem(stage.board, x, y, stone) === null) choices.push(placeStone({ x, y }));
-      }
-    }
+    const { points, tactics } = gomokuTactics(stage.board, stone);
     const marks = { black: "B", white: "W" };
     return {
       instructions: "Choose the strongest Gomoku placement for the side to move. Five or more consecutive stones win. " +
-        "In board[y], character x is B (black), W (white), or . (empty). Coordinates start at zero.",
-      state: { sideToMove: stone, board: stage.board.map(row => row.map(cell => cell ? marks[cell] : ".").join("")) },
-      choices
+        "The candidates account for immediate wins and threats. Rank them by follow-up play. In board[y], character x is B (black), W (white), or . (empty). Coordinates start at zero.",
+      state: { sideToMove: stone, tactics, board: stage.board.map(row => row.map(cell => cell ? marks[cell] : ".").join("")) },
+      choices: points.map(placeStone)
     };
   },
 
-  selectBotAction(context: BotGameContext): GameAction | null {
-    return selectGomokuBotAction(context);
+  selectBotAction(context, candidates): GameAction | null {
+    return selectGomokuBotAction(context, candidates);
   }
 });
 
@@ -248,13 +244,14 @@ function placeStone(point: Point): GameAction {
   return { type: "placeStone", payload: point };
 }
 
-function selectGomokuBotAction(context: BotGameContext): GameAction | null {
+function selectGomokuBotAction(context: BotGameContext, offered?: readonly GameAction[]): GameAction | null {
   const stage = stageForBotTurn(context);
   if (!stage) return null;
   const stone = stoneOf(context.state, context.player.playerId);
   const opponentStone = otherStone(stone);
   const difficulty = context.difficulty;
-  const candidates = legalCandidates(stage.board, stone, difficulty);
+  const permitted = offered ? offered.map(({ payload }) => payload as Point) : gomokuTactics(stage.board, stone).points;
+  const candidates = nearbyCandidates(stage.board, permitted, difficulty);
   if (candidates.length === 0) {
     return null;
   }
@@ -304,35 +301,23 @@ function best(candidates: Point[], score: (candidate: Point) => number): Point {
   return top;
 }
 
-/** Legal cells worth considering: near existing stones, or the whole board for the weakest bot. */
-function legalCandidates(board: Board, stone: Stone, difficulty: "low" | "medium" | "high"): Point[] {
+/** Break ties locally near the stones while respecting the same tactical candidates as Clef. */
+function nearbyCandidates(board: Board, permitted: Point[], difficulty: "low" | "medium" | "high"): Point[] {
+  const center = Math.floor(BOARD_SIZE / 2);
+  if (!board.some(row => row.some(stone => stone !== null))) {
+    return permitted.filter(p => p.x === center && p.y === center);
+  }
+  if (difficulty === "low") return permitted;
   const radius = difficulty === "high" ? 2 : 1;
-  const considered = new Set<number>();
-  let hasStones = false;
-  for (let y = 0; y < BOARD_SIZE; y += 1) {
-    for (let x = 0; x < BOARD_SIZE; x += 1) {
-      if (board[y]?.[x] === null) continue;
-      hasStones = true;
-      for (let dy = -radius; dy <= radius; dy += 1) {
-        for (let dx = -radius; dx <= radius; dx += 1) {
-          if (isOnBoard(x + dx, y + dy)) considered.add((y + dy) * BOARD_SIZE + x + dx);
-        }
+  const nearby = permitted.filter(({ x, y }) => {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (board[y + dy]?.[x + dx]) return true;
       }
     }
-  }
-  if (!hasStones) {
-    const center = Math.floor(BOARD_SIZE / 2);
-    considered.add(center * BOARD_SIZE + center);
-  } else if (difficulty === "low") {
-    for (let index = 0; index < BOARD_SIZE * BOARD_SIZE; index += 1) considered.add(index);
-  }
-
-  const candidates: Point[] = [];
-  for (const index of considered) {
-    const point = { x: index % BOARD_SIZE, y: Math.floor(index / BOARD_SIZE) };
-    if (placementProblem(board, point.x, point.y, stone) === null) candidates.push(point);
-  }
-  return candidates;
+    return false;
+  });
+  return nearby.length ? nearby : permitted;
 }
 
 function bestThreatMove(board: Board, candidates: Point[], stone: Stone, threshold: number, seed: string): Point | null {

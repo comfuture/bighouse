@@ -55,6 +55,28 @@ describe("Clef bot decisions", () => {
     expect(await select("high")).toEqual(moves[1]);
   });
 
+  it("sends per-move facts to Clef and returns a plain action for ranked and forced moves", async () => {
+    const choices = moves.slice(0, 2).map(move => ({ ...move, facts: { materialGain: 100 } }));
+    const { run, select } = fixture(choices);
+    run.mockResolvedValue({ answers: { move: { probabilities: { move_0: 0.2, move_1: 0.8 } } } });
+    expect(await select("high")).toEqual(moves[1]);
+    expect(JSON.parse(run.mock.calls[0]![1].questions.move.criteria.move_1).facts).toEqual({ materialGain: 100 });
+    expect(await fixture(choices.slice(0, 1)).select("high")).toEqual(moves[0]);
+  });
+
+  it("uses a permitted Gomoku defense even when inference fails on low difficulty", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const game = getGameDefinition("gomoku");
+    const stageState = game.initialStageState({ room: context.state.room, players: [player], now: 1 });
+    const board = stageState.board as Array<Array<string | null>>;
+    for (const x of [1, 2, 3]) board[2]![x] = "white";
+    const state = { ...context.state, stageState, playerStates: { bot: { stone: "black" } } };
+    const run = vi.fn().mockRejectedValue(new Error("offline"));
+    const action = await selectBotMove({ run }, game, { ...context, state, difficulty: "low" });
+    expect(run).toHaveBeenCalledOnce();
+    expect([{ x: 0, y: 2 }, { x: 4, y: 2 }]).toContainEqual(action?.payload);
+  });
+
   it("uses the last available rank with two legal moves", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0.99);
     const { select, run } = fixture(moves.slice(0, 2));
