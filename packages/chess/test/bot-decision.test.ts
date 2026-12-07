@@ -11,7 +11,7 @@ describe("Clef chess tactics", () => {
     const decision = chessBotDecision(chess, difficulty);
     expect(decision.state.pieceValues).toMatchObject({ pawn: 100, knight: 320, bishop: 330, rook: 500, queen: 900 });
     expect(decision.choices.map(c => c.facts!.san)).toEqual(chess.moves());
-    expect(decision.choices.find(c => c.facts?.san === "Qxb4")?.facts).toEqual({ san: "Qxb4", materialGain: 330 });
+    expect(decision.choices.find(c => c.facts?.san === "Qxb4")?.facts).toMatchObject({ san: "Qxb4", materialGain: 330, variation: ["Qxb4"] });
     for (const { facts } of decision.choices) {
       expect(facts).not.toHaveProperty("opponentChecks");
       expect(facts).not.toHaveProperty("immediateMaterialBalance");
@@ -76,5 +76,60 @@ describe("Clef chess tactics", () => {
   it("identifies direct opposition without declaring a forced loss", () => {
     const chess = new Chess("8/8/4k3/8/4K3/8/P7/8 w - - 0 1");
     expect(chessBotDecision(chess, "medium").state.pattern).toContain("Direct opposition");
+  });
+});
+
+describe("verified chess variations", () => {
+  it.each([
+    ["r3k3/8/8/1N6/8/8/4K3/8 w - - 0 1", "Nc7+", "Nxa8"],
+    ["8/4k3/8/8/1n6/8/8/R3K3 b - - 0 1", "Nc2+", "Nxa1"]
+  ])("replays the king-rook fork and scores it for the moving side in %s", (fen, fork, capture) => {
+    const chess = new Chess(fen);
+    const decision = chessBotDecision(chess, "high");
+    const best = decision.verification!.rank([decision.choices.find(c => c.facts?.san !== fork)!], "defend")[0]!;
+    const choice = decision.choices.find(c => c.facts?.san === fork)!;
+    expect(best.payload).toEqual(choice.payload);
+    const facts = choice.facts!;
+    expect(facts.knightForkTargets).toHaveLength(2);
+    expect(facts.variation).toEqual([fork, expect.any(String), capture]);
+    expect(facts.scoreChange).toBeGreaterThan(0);
+    expect(chess.fen()).toEqual(fen);
+    for (const san of facts.variation as string[]) chess.move(san, { strict: true });
+    expect(chess.isInsufficientMaterial()).toBe(true);
+    expect(facts.scoreAfter).toBe(0);
+  });
+
+  it("confirms a mate in two against every legal reply and identifies the interposition", () => {
+    const chess = new Chess("6k1/5ppp/8/8/8/8/1q3PPP/R5K1 w - - 0 1");
+    const decision = chessBotDecision(chess, "high");
+    const ranked = decision.verification!.rank([], "defend");
+    const mate = decision.choices.find(c => c.facts?.san === "Ra8+")!;
+    expect(ranked.map(c => c.payload)).toEqual([mate.payload]);
+    expect(mate.facts).toMatchObject({ variation: ["Ra8+", "Qb8", "Rxb8#"], responses: ["Qb8 (interpose)"] });
+    chess.move("Ra8+");
+    for (const reply of chess.moves()) {
+      chess.move(reply);
+      expect(chess.moves().some(move => move.endsWith("#"))).toBe(true);
+      chess.undo();
+    }
+  });
+
+  it("distinguishes capturing the checker, interposing and moving the king", () => {
+    const decision = chessBotDecision(new Chess("4r1k1/8/8/1B6/8/8/3R4/4K3 w - - 0 1"), "medium");
+    const response = (san: string) => decision.choices.find(c => c.facts?.san === san)?.facts?.checkResponse;
+    expect(response("Bxe8")).toBe("capture the checker");
+    expect(response("Re2")).toBe("interpose");
+    expect(response("Kf1")).toBe("king escape");
+  });
+
+  it("preserves repetition history and stops a projected line at a draw", () => {
+    const chess = new Chess();
+    for (const san of ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1"]) chess.move(san);
+    const history = chess.history();
+    const decision = chessBotDecision(chess, "high");
+    expect(decision.choices.find(c => c.facts?.san === "Ng8")?.facts)
+      .toMatchObject({ outcome: "draw", scoreAfter: 0, variation: ["Ng8"] });
+    expect(chess.history()).toEqual(history);
+    expect(chess.isThreefoldRepetition()).toBe(false);
   });
 });

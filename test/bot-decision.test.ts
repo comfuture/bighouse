@@ -159,3 +159,26 @@ describe("verified Gomoku decisions", () => {
     expect(selected).toEqual(ranking[rank]);
   });
 });
+
+describe("verified chess move selection", () => {
+  it.each([true, false])("verifies the fork through the room selector with model available=%s", async available => {
+    const game = getGameDefinition("chess");
+    const room = { ...context.state.room, gameId: "chess" };
+    const stageState = game.initialStageState({ room, players: [player], now: 1 });
+    stageState.fen = "r3k3/8/8/1N6/8/8/4K3/8 w - - 0 1";
+    const state = { ...context.state, room, stageState, playerStates: { bot: { color: "white" } } };
+    const run = vi.fn(async (_model: string, input: Record<string, unknown>) => {
+      if (!available) throw new Error("offline");
+      const { strategy, move } = input.questions as { strategy: { criteria: object }; move: { criteria: Record<string, string> } };
+      expect(strategy.criteria).toHaveProperty("defend");
+      const choices = Object.entries(move.criteria).map(([id, json]) => ({ id, ...JSON.parse(json) }));
+      expect(choices.find(c => c.facts.san === "Nc7+").facts.variation).toHaveLength(3);
+      return { answers: { strategy: { choice: "defend" }, move: { probabilities:
+        Object.fromEntries(choices.map(c => [c.id, c.facts.san === "Nc7+" ? 0 : 0.1])) } } };
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await selectBotMove({ run }, game, { ...context, state })).toEqual({ type: "move", payload: { from: "b5", to: "c7" } });
+    expect(run).toHaveBeenCalledOnce();
+    if (available) expect(console.warn).not.toHaveBeenCalled();
+  });
+});
