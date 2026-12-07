@@ -179,6 +179,6 @@ describe("verified chess move selection", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await selectBotMove({ run }, game, { ...context, state })).toEqual({ type: "move", payload: { from: "b5", to: "c7" } });
     expect(run).toHaveBeenCalledOnce();
-    if (available) expect(console.warn).not.toHaveBeenCalled();
+    if (available) await expect(run.mock.results[0]!.value).resolves.toMatchObject({ answers: { strategy: { choice: "defend" } } });
   });
 });
