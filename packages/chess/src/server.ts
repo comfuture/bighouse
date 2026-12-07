@@ -14,7 +14,7 @@ import type {
 } from "@bighouse/game-sdk/server";
 import { createGameEventId, defineGameDefinition } from "@bighouse/game-sdk/server";
 import { baseGameMetadata } from "./metadata";
-import { chessBotDecision, pieceValues } from "./bot-decision";
+import { chessBotDecision } from "./bot-decision";
 
 type ChessColor = "white" | "black";
 type PromotionPiece = Extract<PieceSymbol, "q" | "r" | "b" | "n">;
@@ -274,7 +274,9 @@ export const chessDefinition = defineGameDefinition(gameMetadata, {
   },
 
   selectBotAction(context, candidates): GameAction | null {
-    return selectChessBotAction(context, candidates);
+    const chess = chessForBotTurn(context);
+    if (!chess) return null;
+    return chessBotDecision(chess, context.difficulty, candidates).verification!.rank([])[0] ?? null;
   }
 });
 
@@ -296,139 +298,6 @@ function chessForBotTurn(context: BotGameContext): Chess | null {
     return null;
   }
   return chessFromStage(stage);
-}
-
-function chessBotMove(move: Move): GameAction {
-  return { type: "move", payload: verboseMoveRecord(move) };
-}
-
-function selectChessBotAction(context: BotGameContext, candidates?: readonly GameAction[]): GameAction | null {
-  const chess = chessForBotTurn(context);
-  if (!chess) return null;
-  const allowed = candidates && new Set(candidates.map(({ payload }) => `${payload.from}${payload.to}${payload.promotion ?? ""}`));
-  const legalMoves = chess.moves({ verbose: true }).filter(move => !allowed || allowed.has(move.lan));
-  if (legalMoves.length === 0) {
-    return null;
-  }
-
-  const seed = `${context.state.room.roomId}:${context.state.version}:${context.player.playerId}`;
-  const selected =
-    context.difficulty === "low"
-      ? pickLowChessMove(legalMoves, seed)
-      : pickScoredChessMove(chess, legalMoves, chess.turn(), context.difficulty === "high" ? 2 : 1, seed);
-  return selected ? chessBotMove(selected) : null;
-}
-
-function pickLowChessMove(moves: Move[], seed: string): Move {
-  const index = Math.floor(stableChessNoise(seed, "low") * moves.length) % moves.length;
-  return moves[index]!;
-}
-
-function pickScoredChessMove(chess: Chess, moves: Move[], botColor: Color, depth: number, seed: string): Move | null {
-  let bestMove: Move | null = null;
-  let bestScore = Number.NEGATIVE_INFINITY;
-  for (const move of moves) {
-    chess.move(chessMoveInput(verboseMoveRecord(move)), { strict: true });
-    const score =
-      immediateMoveScore(move) +
-      alphaBeta(chess, depth - 1, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY, botColor) +
-      stableChessNoise(seed, `${move.from}-${move.to}-${move.promotion ?? ""}`);
-    chess.undo();
-    if (score > bestScore) {
-      bestScore = score;
-      bestMove = move;
-    }
-  }
-  return bestMove;
-}
-
-function alphaBeta(chess: Chess, depth: number, alphaInput: number, betaInput: number, botColor: Color): number {
-  if (depth <= 0 || chess.isGameOver()) {
-    return evaluateChess(chess, botColor);
-  }
-  const moves = chess.moves({ verbose: true });
-  if (moves.length === 0) {
-    return evaluateChess(chess, botColor);
-  }
-
-  let alpha = alphaInput;
-  let beta = betaInput;
-  if (chess.turn() === botColor) {
-    let value = Number.NEGATIVE_INFINITY;
-    for (const move of moves) {
-      chess.move(chessMoveInput(verboseMoveRecord(move)), { strict: true });
-      value = Math.max(value, alphaBeta(chess, depth - 1, alpha, beta, botColor));
-      chess.undo();
-      alpha = Math.max(alpha, value);
-      if (alpha >= beta) break;
-    }
-    return value;
-  }
-
-  let value = Number.POSITIVE_INFINITY;
-  for (const move of moves) {
-    chess.move(chessMoveInput(verboseMoveRecord(move)), { strict: true });
-    value = Math.min(value, alphaBeta(chess, depth - 1, alpha, beta, botColor));
-    chess.undo();
-    beta = Math.min(beta, value);
-    if (alpha >= beta) break;
-  }
-  return value;
-}
-
-function evaluateChess(chess: Chess, botColor: Color): number {
-  if (chess.isCheckmate()) {
-    return chess.turn() === botColor ? -1_000_000 : 1_000_000;
-  }
-  if (chess.isDraw()) {
-    return 0;
-  }
-
-  let score = 0;
-  for (const row of chess.board()) {
-    for (const piece of row) {
-      if (!piece) continue;
-      const value = pieceValues[piece.type];
-      score += piece.color === botColor ? value : -value;
-    }
-  }
-  const mobility = chess.moves().length;
-  score += chess.turn() === botColor ? mobility * 2 : -mobility * 2;
-  if (chess.isCheck()) {
-    score += chess.turn() === botColor ? -40 : 40;
-  }
-  return score;
-}
-
-function immediateMoveScore(move: Move): number {
-  let score = 0;
-  if (move.captured) {
-    score += 20;
-  }
-  if (move.san.includes("#")) {
-    score += 1_000_000;
-  } else if (move.san.includes("+")) {
-    score += 80;
-  }
-  return score;
-}
-
-function verboseMoveRecord(move: Move): ChessMoveRecord {
-  return {
-    from: move.from,
-    to: move.to,
-    ...(isPromotionPiece(move.promotion) ? { promotion: move.promotion } : {})
-  };
-}
-
-function stableChessNoise(seed: string, key: string): number {
-  let hash = 2166136261;
-  const input = `${seed}:${key}`;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) / 0xffffffff;
 }
 
 /** Deserializes pre-#31 flat stages without resetting the position or the running clock. */

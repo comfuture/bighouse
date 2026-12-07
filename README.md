@@ -166,7 +166,7 @@ The application-level string message `ping` receives an automatic `pong` respons
 
 ## Bot moves
 
-Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves available to the bot and the game information its seat can see. Chess and the card and tank games rank moves by the probabilities from `@cf/cloudflare/clef`. They sample a rank independently each turn. Gomoku uses the verified move ranking described below.
+Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves available to the bot and the game information its seat can see. The card and tank games rank moves by the probabilities from `@cf/cloudflare/clef`. They sample a rank independently each turn. Chess and Gomoku verify candidate moves on the board before sampling.
 
 | Difficulty | First | Second | Third |
 | --- | ---: | ---: | ---: |
@@ -176,15 +176,15 @@ Chess, Gomoku, One Card, Indian Poker and Tank Battle offer Clef the legal moves
 
 With two options, a third-rank draw selects the second move. A forced move plays immediately. If inference fails or times out, the game uses its existing local bot strategy for that turn.
 
-Chess evaluates the current move for Low and Medium. High also inspects the opponent's legal checks, mates and captures, including immediate recaptures. It takes mate in one when available and gives Clef alternatives to moves that allow an immediate mate or lose at least a knight (320 centipawns) in a short exchange. When a threat is unavoidable, the remaining legal defenses still go to the model. The same candidate restrictions apply to the local chess fallback.
+For chess, Clef assesses whether to attack or defend and ranks legal moves using replayable SAN variations. Every candidate includes its score change from the moving side's perspective. The verifier ranks moves by that change, using Clef’s plan and suggestions to break ties. Low and Medium evaluate the resulting position after one ply. High examines each legal opponent reply and selected continuations through three plies, including every legal escape when checked. It takes an immediate mate, preserves verified mates in two and screens for immediate mating or material threats.
 
-The chess adapter identifies double check, direct king opposition in pawn endings, and the four-piece trébuchet before requesting a decision. A trébuchet is a mutual zugzwang in which the side to move must abandon its pawn's defense.
+Chess scores material, piece placement and exposed pieces in centipawns. Draws score zero and mate uses a separate large signed score. The model receives check evasions (king moves, captures and interpositions), knight forks against the king and major pieces, direct king opposition and the four-piece trébuchet. Offline move selection uses the same board evaluation.
 
 Gomoku takes an immediate five or restricts play to legal blocks of an immediate five. For a turn with multiple choices, Clef assesses whether it is safe to attack and ranks candidate coordinates in one call. The bot checks the top three suggestions alongside its own attacking and defensive candidates. It plays each on a private board and searches the opponent’s replies. High searches four plies, Medium three and Low two, with up to four extra forced replies. Both colors obey the room’s double-three rule.
 
 The bot estimates the change in winning chances from the current board using the search score and eight seeded continuations played to the end. A draw earns half a point. The estimate gives the search forecast twice the weight of the rollout average. These estimates compare moves within this bot’s experiment and have not been calibrated against human games. For equal changes the bot prefers a faster win or slower loss, then the strategy and coordinates Clef recommended. If the model is unavailable the local candidates go through the same verification. Sampling excludes searched losses when there is a surviving move and keeps searched wins when available.
 
-| Gomoku difficulty | First verified move | Second | Third |
+| Chess and Gomoku difficulty | First verified move | Second | Third |
 | --- | ---: | ---: | ---: |
 | High | 100% | 0% | 0% |
 | Medium | 80% | 20% | 0% |
