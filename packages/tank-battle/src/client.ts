@@ -2362,7 +2362,7 @@ class TankBattleScene extends Phaser.Scene {
         const speed = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
         const spinDir = pt.x >= prevPt.x ? 1 : -1;
         if (!this.reducedMotion) {
-          animation.grenadeRotation += spinDir * clamp(speed * 0.045, 0, 0.28);
+          animation.grenadeRotation += spinDir * clamp(speed * 0.022, 0, 0.34);
         }
         this.extraProjectileImage
           .setTexture(TEX_GRENADE)
@@ -2401,7 +2401,7 @@ class TankBattleScene extends Phaser.Scene {
         while (animation.nextBounceIdx < bounces.length && elapsedMs >= bounces[animation.nextBounceIdx]!.tMs) {
           const bounce = bounces[animation.nextBounceIdx]!;
           animation.nextBounceIdx += 1;
-          this.audio.playGrenadeBounce(clamp(bounce.speed / 120, 0.35, 1));
+          this.audio.playGrenadeBounce(clamp(bounce.speed / 360, 0.35, 1));
           this.spawnMetallicBounceSpark(bounce.x, bounce.y);
         }
 

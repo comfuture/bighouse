@@ -794,7 +794,7 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
       start: { x: 199, y: 430 },
       facing: 1,
       angle: 50,
-      power: 35,
+      power: 45,
       gravity: stage.gravity,
       wind: 0,
       terrain: stage.terrain,
@@ -807,7 +807,8 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
     expect(sim.fuseSeconds).toBe(4);
     expect(sim.fuseDurationMs).toBe(4000);
     expect(sim.bounces.length).toBeGreaterThanOrEqual(1);
-    expect(sim.bounces[0]!.tMs).toBeLessThan(4000);
+    // Lands and bounces quickly (~1.5-2.0s) like a cannon shell so 2-5s fuses have tactical bounce/roll time
+    expect(sim.bounces[0]!.tMs).toBeLessThan(2_200);
 
     const fired = tankBattleDefinition.applyAction(
       { state: cloneState(state), now: 300 },
