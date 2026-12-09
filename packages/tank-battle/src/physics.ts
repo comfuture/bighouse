@@ -637,8 +637,13 @@ export function simulateGrenadeTrajectory(
   const fuseSeconds = Math.round(clamp(input.fuseSeconds ?? GRENADE_FUSE_DEFAULT, GRENADE_FUSE_MIN, GRENADE_FUSE_MAX));
   const fuseDurationMs = fuseSeconds * 1000;
 
+  // Scale grenade velocity by `timeScale` and accelerations by `timeScale^2` so its
+  // parabolic range matches the standard cannon shell while flying at real-time shell speed
+  // (~1.2-2.3s across the battlefield), making 1-5s fuse timers responsive and tactical.
+  const timeScale = 3.0;
+  const accelScale = timeScale * timeScale;
   const radians = (input.angle * Math.PI) / 180;
-  const speed = 66 + input.power * 2.24;
+  const speed = (78 + input.power * 2.52) * timeScale;
   const dt = 1 / 60;
   const totalSteps = Math.round(fuseSeconds / dt);
   let x = input.start.x;
@@ -652,9 +657,9 @@ export function simulateGrenadeTrajectory(
 
   for (let step = 1; step <= totalSteps; step += 1) {
     const tMs = round(step * dt * 1000);
-    // Grenades are heavier so wind affects them gently while gravity gives crisp bounces
-    vx += input.wind * 0.45 * dt;
-    vy += input.gravity * 1.15 * dt;
+    // Grenades are heavier so wind affects them gently while scaled gravity gives crisp bounces
+    vx += input.wind * 0.45 * accelScale * dt;
+    vy += input.gravity * accelScale * dt;
 
     const prevX = x;
     const prevY = y;
@@ -692,13 +697,14 @@ export function simulateGrenadeTrajectory(
         const impactSpeed = -vn;
         const vtX = vx - vn * normal.x;
         const vtY = vy - vn * normal.y;
-        // Mild metallic elasticity (weak bounce) + rolling friction down slopes
-        const restitution = impactSpeed > 35 ? 0.42 : 0.16;
-        const friction = 0.78;
+        // Mild metallic elasticity (weak bounce) + realistic ground drag so the grenade
+        // stays near its landing zone and rolls into craters instead of skidding across the map
+        const restitution = impactSpeed > 110 ? 0.36 : 0.12;
+        const friction = 0.54;
         vx = vtX * friction - vn * restitution * normal.x;
         vy = vtY * friction - vn * restitution * normal.y;
 
-        if (impactSpeed > 26 && tMs - lastBounceMs >= 90) {
+        if (impactSpeed > 75 && tMs - lastBounceMs >= 85) {
           lastBounceMs = tMs;
           bounces.push({
             x: round(hitX * 100) / 100,
@@ -711,18 +717,18 @@ export function simulateGrenadeTrajectory(
       // Gently nudge out of surface along normal
       x = hitX + normal.x * 0.9;
       y = hitY + normal.y * 0.9;
-      // Dampen micro-jitter when nearly settled on flat ground, while still allowing slope rolling
-      if (Math.hypot(vx, vy) < 7 && isSolidAt(columns, x, y + 3, terrainStep, worldHeight) && Math.abs(normal.x) < 0.22) {
-        vx *= 0.6;
-        vy = 0;
+      // Continuous ground rolling friction on near-flat terrain (still rolls freely down slopes)
+      if (isSolidAt(columns, x, y + 3, terrainStep, worldHeight) && Math.abs(normal.x) < 0.22) {
+        vx *= Math.hypot(vx, vy) < 35 ? 0.65 : 0.88;
+        if (Math.abs(vy) < 28) vy = 0;
       }
     } else {
       x = nextX;
       y = nextY;
       // Soft bounce off living tanks (other than shooter right after launch)
-      if (step > 12) {
+      if (step > 6) {
         for (const tank of input.tanks) {
-          if (tank.health <= 0 || (tank.playerId === input.shooterPlayerId && step < 26)) continue;
+          if (tank.health <= 0 || (tank.playerId === input.shooterPlayerId && step < 14)) continue;
           const dx = x - tank.x;
           const dy = y - (tank.y - 10);
           const dist = Math.hypot(dx, dy);
@@ -733,7 +739,7 @@ export function simulateGrenadeTrajectory(
             if (vn < 0) {
               vx = (vx - 1.45 * vn * nx) * 0.65;
               vy = (vy - 1.45 * vn * ny) * 0.65;
-              if (-vn > 24 && tMs - lastBounceMs >= 90) {
+              if (-vn > 65 && tMs - lastBounceMs >= 85) {
                 lastBounceMs = tMs;
                 bounces.push({ x: round(x * 100) / 100, y: round(y * 100) / 100, tMs, speed: round(-vn * 10) / 10 });
               }
