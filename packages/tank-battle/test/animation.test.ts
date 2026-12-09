@@ -10,7 +10,10 @@ import {
   TANK_SHEET_SPEC,
   createInitialClouds,
   createInitialWindStreaks,
+  evaluateAirdropPlane,
+  evaluateParachuteDrop,
   evaluateTankPose,
+  grenadeCountdownSeconds,
   resolveTankAnimState,
   selectExplosionFrame,
   shotPlaybackFrame,
@@ -27,7 +30,7 @@ describe("tank battle sprite sheet specs", () => {
     expect(CLOUDS_SHEET_SPEC).toMatchObject({ frameWidth: 128, frameHeight: 128, frameCount: 4 });
     expect(ITEMS_SHEET_SPEC).toMatchObject({ frameWidth: 128, frameHeight: 128, frameCount: 3 });
 
-    expect(PROJECTILE_FRAME_BY_ITEM).toEqual({ none: 1, scope: 1, megaBlast: 2, warhead: 3 });
+    expect(PROJECTILE_FRAME_BY_ITEM).toEqual({ none: 1, scope: 1, megaBlast: 2, warhead: 3, grenade: 1, scatter: 3 });
     expect(ITEM_ICON_FRAME).toEqual({ megaBlast: 0, warhead: 1, scope: 2 });
   });
 
@@ -46,6 +49,7 @@ describe("tank battle pose evaluation", () => {
     expect(resolveTankAnimState({ alive: true, isMyTurn: true, isCharging: true, firingRemainingMs: 200, hitRemainingMs: 120 })).toBe("hit");
     expect(resolveTankAnimState({ alive: true, isMyTurn: true, isCharging: true, firingRemainingMs: 180, hitRemainingMs: 0 })).toBe("fire");
     expect(resolveTankAnimState({ alive: true, isMyTurn: true, isCharging: true, firingRemainingMs: 0, hitRemainingMs: 0 })).toBe("charge");
+    expect(resolveTankAnimState({ alive: true, isMyTurn: true, isCharging: false, isMoving: true, firingRemainingMs: 0, hitRemainingMs: 0 })).toBe("move");
     expect(resolveTankAnimState({ alive: true, isMyTurn: true, isCharging: false, firingRemainingMs: 0, hitRemainingMs: 0 })).toBe("aim");
     expect(resolveTankAnimState({ alive: true, isMyTurn: false, isCharging: false, firingRemainingMs: 0, hitRemainingMs: 0 })).toBe("idle");
   });
@@ -160,5 +164,33 @@ describe("shot replay completion", () => {
 
   it("completes a missed shot on its final flight frame", () => {
     expect(shotPlaybackFrame(1_900, 0, 1_900, false).complete).toBe(true);
+  });
+
+  it("supports long grenade fuse replays, countdown formatting, and cargo plane parachute curves", () => {
+    // 5s fuse + 950ms impact = 5_950ms replay must not be clamped down to 4_500ms
+    expect(shotPlaybackFrame(4_600, 0, 5_950, true).flightProgress).toBeLessThan(1);
+    expect(shotPlaybackFrame(5_000, 0, 5_950, true).flightProgress).toBe(1);
+
+    expect(grenadeCountdownSeconds(0, 5_000)).toBe(5);
+    expect(grenadeCountdownSeconds(999, 5_000)).toBe(5);
+    expect(grenadeCountdownSeconds(1_001, 5_000)).toBe(4);
+    expect(grenadeCountdownSeconds(4_100, 5_000)).toBe(1);
+    expect(grenadeCountdownSeconds(5_000, 5_000)).toBe(0);
+
+    const planeStart = evaluateAirdropPlane(0, 1, 1000, 70);
+    const planeEnd = evaluateAirdropPlane(1, 1, 1000, 70);
+    expect(planeStart.x).toBeLessThan(0);
+    expect(planeEnd.x).toBeGreaterThan(1000);
+
+    const chuteMid = evaluateParachuteDrop(0.5, 400, 80, 400, 420);
+    const chuteLand = evaluateParachuteDrop(1, 400, 80, 400, 420);
+    expect(chuteMid.y).toBeGreaterThan(80);
+    expect(chuteMid.y).toBeLessThan(420);
+    expect(chuteLand.x).toBeCloseTo(400, 4);
+    expect(chuteLand.y).toBeCloseTo(420, 4);
+
+    const movePose = evaluateTankPose("move", 0.15, 0, { seat: 0 });
+    expect([0, 1]).toContain(movePose.frameColumn);
+    expect(movePose.glowIntensity).toBeGreaterThan(0);
   });
 });

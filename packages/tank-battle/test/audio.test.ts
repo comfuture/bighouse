@@ -44,9 +44,16 @@ describe("tank battle audio controller", () => {
 
     expect(() => {
       audio.playGearCreak(0.6);
+      audio.playTankMove();
       audio.playLaunch();
       audio.playFlight();
       audio.stopFlight();
+      audio.playGrenadeBounce(0.8);
+      audio.playGrenadeTick(true);
+      audio.playScatterSplit();
+      audio.playPlaneFlyby();
+      audio.playCratePickup();
+      audio.playTankFall();
       audio.playTerrainExplosion();
       audio.playTankExplosion();
       audio.playItemSelect();

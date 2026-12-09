@@ -1,8 +1,31 @@
 import { cloneState, type ClientGameAction, type RoomState } from "@bighouse/game-sdk/server";
 import { describe, expect, it } from "vitest";
-import { carveAndSettleTerrain, generateTerrain, simulateTrajectory, tankFacing, terrainHeightAt } from "../src/physics";
+import {
+  carveAndSettleTerrain,
+  carveTerrainColumns,
+  findSupportSurfaceY,
+  generateTerrain,
+  generateTerrainColumns,
+  itemStats,
+  selectAirdropPlan,
+  simulateGrenadeTrajectory,
+  simulateScatterTrajectory,
+  simulateTrajectory,
+  tankFacing,
+  terrainHeightAt,
+  terrainTopHeights
+} from "../src/physics";
 import { tankBattleDefinition, tankBattleStage } from "../src/server";
-import { TERRAIN_STEP, WORLD_HEIGHT, WORLD_WIDTH, type TankBattlePlayerState, type TankBattleStageState } from "../src/types";
+import {
+  SCATTER_SUB_COUNT,
+  SUPPLY_DROP_INTERVAL_TURNS,
+  TERRAIN_STEP,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  type TankBattlePlayerState,
+  type TankBattleStageState,
+  type TerrainColumn
+} from "../src/types";
 
 /** Deadline of the turn in progress (aiming or resolving). */
 function deadlineOf(stage: TankBattleStageState): number {
@@ -417,7 +440,7 @@ describe("tank battle bot aiming", () => {
     const { choices } = decision;
     expect(choices.length).toBeGreaterThanOrEqual(3);
     expect(new Set(choices.map((choice) => JSON.stringify(choice))).size).toBe(choices.length);
-    expect(new Set(choices.map((choice) => choice.payload.item))).toEqual(new Set(["none", "megaBlast"]));
+    expect(new Set(choices.map((choice) => choice.payload.item))).toEqual(new Set(["none", "megaBlast", "grenade", "scatter"]));
     for (const choice of choices) {
       expect(tankBattleDefinition.validateAction(context, { ...action(), ...choice })).toEqual({ ok: true });
     }
@@ -543,5 +566,283 @@ describe("tank battle deterministic physics", () => {
     expect(calm.result).toBe("impact");
     expect(windy.result).toBe("impact");
     expect(windy.impact!.x).toBeGreaterThan(calm.impact!.x);
+  });
+});
+
+describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", () => {
+  it("generates cliffs (abyss edges) and underground hollow caverns deterministically", () => {
+    const first = generateTerrainColumns(98765);
+    const second = generateTerrainColumns(98765);
+    expect(first).toEqual(second);
+    expect(first).not.toEqual(generateTerrainColumns(12345));
+
+    // Left and right outer edges drop into a bottomless cliff abyss
+    expect(first[0]).toEqual([]);
+    expect(first[first.length - 1]).toEqual([]);
+
+    // Underground hollow caverns exist beneath ground (columns with >= 2 vertical solid spans)
+    const cavernColumns = first.filter((col) => col.length >= 2);
+    expect(cavernColumns.length).toBeGreaterThan(10);
+  });
+
+  it("allows moving left/right within turn time limit, updates facing, and collects supply crates", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    const flatCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, () => [[400, WORLD_HEIGHT]]);
+    stage.terrainColumns = flatCols;
+    stage.terrain = terrainTopHeights(flatCols);
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 200, y: 390, facing: 1 };
+    stage.supplyCrates = [{ id: 1, x: 224, y: 388, item: "grenade", spawnedTurn: 1 }];
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    const moveRight: ClientGameAction = {
+      playerId: "p1",
+      clientActionId: "move-right-1",
+      expectedVersion: 2,
+      type: "move",
+      payload: { dx: 24 }
+    };
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, moveRight)).toEqual({ ok: true });
+    // Reject move after turn deadline expires
+    expect(tankBattleDefinition.validateAction({ state, now: deadlineOf(stage) + 1 }, moveRight)).toMatchObject({
+      ok: false,
+      code: "invalid_action"
+    });
+    // Reject excessive step size
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, { ...moveRight, payload: { dx: 120 } })).toMatchObject({
+      ok: false,
+      code: "invalid_action"
+    });
+
+    const moved = tankBattleDefinition.applyAction({ state: cloneState(state), now: 200 }, moveRight);
+    const nextStage = tankBattleStage(moved.state.stageState);
+    const p1State = moved.state.playerStates.p1 as unknown as TankBattlePlayerState;
+    expect(nextStage.tanks[0]!.x).toBe(224);
+    expect(nextStage.tanks[0]!.facing).toBe(1);
+    // Moving does not end the aiming turn or reset deadline
+    expect(nextStage.turn).toEqual(stage.turn);
+    // Crate was picked up and incremented grenade count
+    expect(nextStage.supplyCrates).toEqual([]);
+    expect(p1State.items.grenade).toBe(3);
+    expect(moved.events.map((e) => e.type)).toEqual(expect.arrayContaining([
+      "tankBattle.tankMoved",
+      "tankBattle.supplyCollected"
+    ]));
+
+    // Moving left flips facing to -1
+    const moveLeft = tankBattleDefinition.applyAction(
+      { state: moved.state, now: 250 },
+      { ...moveRight, clientActionId: "move-left-1", payload: { dx: -20 } }
+    );
+    const afterLeft = tankBattleStage(moveLeft.state.stageState);
+    expect(afterLeft.tanks[0]!.x).toBe(204);
+    expect(afterLeft.tanks[0]!.facing).toBe(-1);
+  });
+
+  it("deals fall damage when dropping onto an underground cave floor and instant defeat on falling into an abyss cliff", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    // Columns: x < 160 is bottomless cliff []; x in [160..240] has top crust [300,340] + cave + floor [460,600]; x > 240 has floor [460,600]
+    const cols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x < 160) return [];
+      if (x <= 240) return [[300, 340], [460, WORLD_HEIGHT]];
+      return [[460, WORLD_HEIGHT]];
+    });
+    stage.terrainColumns = cols;
+    stage.terrain = terrainTopHeights(cols);
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 236, y: 290, health: 100 };
+    stage.tanks[1] = { ...stage.tanks[1]!, x: 600, y: 450, health: 100 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    // Stepping right off the upper crust drops 160px onto the lower floor -> lands alive with fall damage
+    const caveDrop = tankBattleDefinition.applyAction(
+      { state: cloneState(state), now: 200 },
+      { playerId: "p1", clientActionId: "drop-cave", expectedVersion: 2, type: "move", payload: { dx: 16 } }
+    );
+    const afterCaveDrop = tankBattleStage(caveDrop.state.stageState);
+    expect(caveDrop.state.phase).toBe("active");
+    expect(afterCaveDrop.tanks[0]!.y).toBeCloseTo(450, 1);
+    expect(afterCaveDrop.tanks[0]!.health).toBeLessThan(100);
+    expect(afterCaveDrop.tanks[0]!.health).toBeGreaterThan(0);
+
+    // Stepping left off the outer cliff edge -> instant defeat (health=0, opponent wins)
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 164, y: 290, health: 100 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+    const cliffFall = tankBattleDefinition.applyAction(
+      { state: cloneState(state), now: 200 },
+      { playerId: "p1", clientActionId: "drop-cliff", expectedVersion: 2, type: "move", payload: { dx: -16 } }
+    );
+    const afterCliff = tankBattleStage(cliffFall.state.stageState);
+    expect(cliffFall.state.phase).toBe("finished");
+    expect(afterCliff.tanks[0]!.health).toBe(0);
+    expect(afterCliff.turn).toEqual({ kind: "finished", result: "win", winnerPlayerId: "p2" });
+  });
+
+  it("drops a tank into an underground cave or abyss when a blast breaks through the crust underneath", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    // Thin breakable bridge over bottomless abyss at x=260
+    const cols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x >= 220 && x <= 310) return [[420, 444]];
+      return [[420, WORLD_HEIGHT]];
+    });
+    stage.terrainColumns = cols;
+    stage.terrain = terrainTopHeights(cols);
+    stage.wind = 0;
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 160, y: 410, health: 100 };
+    stage.tanks[1] = { ...stage.tanks[1]!, x: 260, y: 410, health: 100 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    // Carve directly beneath p2 with megaBlast
+    const carved = carveTerrainColumns(cols, { x: 260, y: 425 }, 68);
+    expect(findSupportSurfaceY(carved, 260, 420)).toBeNull();
+  });
+
+  it("supports timed bouncing grenades with configurable 1..5s fuse and metallic bounce events", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    const flatCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, () => [[460, WORLD_HEIGHT]]);
+    stage.terrainColumns = flatCols;
+    stage.terrain = terrainTopHeights(flatCols);
+    stage.wind = 0;
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 180, y: 450, facing: 1 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    // Fuse bounds validation (1..5 integer)
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, action("p1", { angle: 45, power: 40, item: "grenade", fuseSeconds: 0 }))).toMatchObject({ ok: false, code: "invalid_action" });
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, action("p1", { angle: 45, power: 40, item: "grenade", fuseSeconds: 6 }))).toMatchObject({ ok: false, code: "invalid_action" });
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, action("p1", { angle: 45, power: 40, item: "grenade", fuseSeconds: 2.5 }))).toMatchObject({ ok: false, code: "invalid_action" });
+    expect(tankBattleDefinition.validateAction({ state, now: 200 }, action("p1", { angle: 45, power: 40, item: "grenade", fuseSeconds: 4 }))).toEqual({ ok: true });
+
+    const sim = simulateGrenadeTrajectory({
+      start: { x: 199, y: 430 },
+      facing: 1,
+      angle: 50,
+      power: 35,
+      gravity: stage.gravity,
+      wind: 0,
+      terrain: stage.terrain,
+      terrainColumns: flatCols,
+      tanks: stage.tanks,
+      shooterPlayerId: "p1",
+      fuseSeconds: 4
+    });
+    expect(sim.result).toBe("impact");
+    expect(sim.fuseSeconds).toBe(4);
+    expect(sim.fuseDurationMs).toBe(4000);
+    expect(sim.bounces.length).toBeGreaterThanOrEqual(1);
+    expect(sim.bounces[0]!.tMs).toBeLessThan(4000);
+
+    const fired = tankBattleDefinition.applyAction(
+      { state: cloneState(state), now: 300 },
+      action("p1", { angle: 50, power: 35, item: "grenade", fuseSeconds: 4 })
+    );
+    const resolving = tankBattleStage(fired.state.stageState);
+    const p1 = fired.state.playerStates.p1 as unknown as TankBattlePlayerState;
+    expect(p1.items.grenade).toBe(1);
+    expect(resolving.lastShot).toMatchObject({ item: "grenade", fuseSeconds: 4, fuseDurationMs: 4000 });
+    expect(resolving.lastShot!.bounces!.length).toBeGreaterThanOrEqual(1);
+    expect(resolving.lastShot!.replayDurationMs).toBeGreaterThanOrEqual(4_900);
+  });
+
+  it("splits scatter missiles into 5 weaker mini-missiles with smaller craters", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    const flatCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, () => [[480, WORLD_HEIGHT]]);
+    stage.terrainColumns = flatCols;
+    stage.terrain = terrainTopHeights(flatCols);
+    stage.wind = 0;
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 160, y: 470, facing: 1 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    const standardStats = itemStats("none");
+    const scatterStats = itemStats("scatter");
+    expect(scatterStats.maxDamage).toBeLessThan(standardStats.maxDamage);
+    expect(scatterStats.explosionRadius).toBeLessThan(standardStats.explosionRadius);
+
+    const sim = simulateScatterTrajectory({
+      start: { x: 179, y: 450 },
+      facing: 1,
+      angle: 55,
+      power: 42,
+      gravity: stage.gravity,
+      wind: 0,
+      terrain: stage.terrain,
+      terrainColumns: flatCols,
+      tanks: stage.tanks,
+      shooterPlayerId: "p1"
+    });
+    expect(sim.splitPoint).toBeDefined();
+    expect(sim.subShots).toHaveLength(SCATTER_SUB_COUNT);
+    const impactXs = sim.subShots.filter((s) => s.impact).map((s) => s.impact!.x);
+    expect(impactXs.length).toBe(SCATTER_SUB_COUNT);
+    // The 5 sub-missiles spread across a wide horizontal area
+    expect(Math.max(...impactXs) - Math.min(...impactXs)).toBeGreaterThan(80);
+
+    const fired = tankBattleDefinition.applyAction(
+      { state: cloneState(state), now: 300 },
+      action("p1", { angle: 55, power: 42, item: "scatter" })
+    );
+    const resolving = tankBattleStage(fired.state.stageState);
+    const p1 = fired.state.playerStates.p1 as unknown as TankBattlePlayerState;
+    expect(p1.items.scatter).toBe(1);
+    expect(resolving.lastShot?.subShots).toHaveLength(SCATTER_SUB_COUNT);
+    expect(resolving.lastShot?.splitPoint).toBeDefined();
+  });
+
+  it("drops balanced supply crates every few turns and avoids abysses and carved holes", () => {
+    // Build terrain with huge abyss in the middle and deep carved hole at x=300; only safe ground around x=200..260 & x=740..800
+    const cols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x < 80 || x > 920) return [];
+      if (x >= 400 && x <= 600) return []; // central abyss
+      if (x >= 296 && x <= 320) return [[560, WORLD_HEIGHT]]; // deep carved pit
+      return [[400, WORLD_HEIGHT]];
+    });
+    const tanks = [
+      { playerId: "p1", displayName: "A", seat: 0, color: "#49b6ff", x: 130, y: 390, health: 100, maxHealth: 100 },
+      { playerId: "p2", displayName: "B", seat: 1, color: "#ff6b5f", x: 870, y: 390, health: 100, maxHealth: 100 }
+    ];
+
+    const plan = selectAirdropPlan({
+      columns: cols,
+      tanks,
+      existingCrates: [],
+      rngState: 4242,
+      favoredSeat: 0
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.crates.length).toBeGreaterThanOrEqual(1);
+    for (const drop of plan!.crates) {
+      // Never lands in the central abyss or the carved pit
+      expect(drop.x < 384 || drop.x > 616).toBe(true);
+      expect(drop.x < 280 || drop.x > 336).toBe(true);
+      const support = findSupportSurfaceY(cols, drop.x, drop.y + 12);
+      expect(support).not.toBeNull();
+    }
+
+    // End-to-end turn cadence check: advance to SUPPLY_DROP_INTERVAL_TURNS via turn timeouts
+    let state = startedState(100);
+    let droppedEvents = 0;
+    for (let step = 1; step < SUPPLY_DROP_INTERVAL_TURNS; step += 1) {
+      const stage = tankBattleStage(state.stageState);
+      if (stage.turn.kind !== "aiming") throw new Error("expected aiming turn");
+      const dueAt = stage.turn.deadline;
+      const advanced = tankBattleDefinition.applyTimer!({ state, now: dueAt }, {
+        id: `timeout-${step}`,
+        kind: "turn_timeout",
+        runAt: dueAt,
+        payload: { playerId: stage.turn.playerId, turnNumber: stage.turnNumber }
+      });
+      state = advanced.state;
+      droppedEvents += advanced.events.filter((e) => e.type === "tankBattle.supplyDropped").length;
+    }
+    const stageAtDrop = tankBattleStage(state.stageState);
+    expect(stageAtDrop.turnNumber).toBe(SUPPLY_DROP_INTERVAL_TURNS);
+    expect(droppedEvents).toBe(1);
+    expect((stageAtDrop.supplyCrates ?? []).length).toBeGreaterThanOrEqual(1);
+    expect(stageAtDrop.lastAirdrop?.turnNumber).toBe(SUPPLY_DROP_INTERVAL_TURNS);
   });
 });
