@@ -1238,6 +1238,7 @@ function selectTankBattleBotAction(context: BotGameContext): GameAction | null {
         terrain: stage.terrain,
         terrainColumns: columns,
         tanks: stage.tanks,
+        crates: stage.supplyCrates ?? [],
         shooterPlayerId: shooter.playerId
       });
       const finalPoint = result.impact ?? result.trajectory[result.trajectory.length - 1];

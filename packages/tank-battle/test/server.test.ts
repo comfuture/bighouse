@@ -1008,4 +1008,32 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
     expect(enemyDmg.blastDamage).toBeGreaterThan(0);
     expect(resolved.events.map((e) => e.type)).toContain("tankBattle.supplyExploded");
   });
+
+  it("accounts for blocking supply crates when the bot simulates candidate trajectories", () => {
+    const clearState = botState(0);
+    const baseline = selectBotPayload(cloneState(clearState), "high");
+
+    // Place a supply crate directly along the bot's baseline trajectory near the shooter
+    const blockedState = cloneState(clearState);
+    const stage = tankBattleStage(blockedState.stageState);
+    const shooter = stage.tanks[0]!;
+    const preview = simulateTrajectory({
+      start: { x: shooter.x + 19, y: shooter.y - 20 },
+      facing: 1,
+      angle: baseline.angle,
+      power: baseline.power,
+      gravity: stage.gravity,
+      wind: 0,
+      terrain: stage.terrain,
+      tanks: stage.tanks,
+      shooterPlayerId: shooter.playerId
+    });
+    const blockingPoint = preview.trajectory[Math.min(10, preview.trajectory.length - 1)]!;
+    stage.supplyCrates = [{ id: 1, x: blockingPoint.x, y: blockingPoint.y, item: "grenade", spawnedTurn: 1 }];
+    blockedState.stageState = stage as unknown as Record<string, unknown>;
+
+    const adjusted = selectBotPayload(blockedState, "high");
+    // The bot should choose a different arc instead of blindly firing into the blocking crate
+    expect(`${adjusted.angle}:${adjusted.power}`).not.toBe(`${baseline.angle}:${baseline.power}`);
+  });
 });
