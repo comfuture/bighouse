@@ -498,6 +498,8 @@ export function moveTankOnTerrain(input: {
   const totalDist = Math.abs(clampedDx);
   const subStepSize = 4;
   const subSteps = Math.max(1, Math.ceil(totalDist / subStepSize));
+  const maxClimbStep = 14;
+  const tankHeadroom = 24;
 
   for (let s = 0; s < subSteps; s += 1) {
     const remaining = totalDist - s * subStepSize;
@@ -506,7 +508,14 @@ export function moveTankOnTerrain(input: {
     const candidateX = clamp(currentX + direction * stepDist, 10, worldWidth - 10);
     if (Math.abs(candidateX - currentX) < 0.01) break;
 
-    const supportY = findSupportSurfaceY(input.columns, candidateX, currentFootY, step, 14);
+    // Check for an unclimbable solid wall or low overhang BEFORE checking support below,
+    // so driving into a steep rise blocks movement instead of reading as an abyss or
+    // skipping past the wall onto a lower cavern floor.
+    if (hasUnclimbableWallAt(input.columns, candidateX, currentFootY, step, maxClimbStep, tankHeadroom)) {
+      break;
+    }
+
+    const supportY = findSupportSurfaceY(input.columns, candidateX, currentFootY, step, maxClimbStep);
     if (supportY === null) {
       // Walked off a cliff into the bottomless abyss!
       currentX = candidateX;
@@ -517,16 +526,16 @@ export function moveTankOnTerrain(input: {
       break;
     }
 
-    // Check headroom so the tank cannot clip through steep walls or low cave ceilings
+    // Check headroom above the destination ground so the tank cannot clip into a low cave ceiling
     const blockedByCeiling =
       isSolidAt(input.columns, candidateX, supportY - 14, step, worldHeight) ||
-      isSolidAt(input.columns, candidateX, supportY - 24, step, worldHeight);
+      isSolidAt(input.columns, candidateX, supportY - tankHeadroom, step, worldHeight);
     if (blockedByCeiling) {
       break;
     }
 
     const rise = currentFootY - supportY;
-    if (rise > 14) {
+    if (rise > maxClimbStep) {
       // Wall too steep to climb
       break;
     }
@@ -1152,6 +1161,28 @@ export function tankFacing(tank: Pick<TankState, "seat" | "facing">): -1 | 1 {
 
 export function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
+}
+
+function hasUnclimbableWallAt(
+  columns: TerrainColumn[],
+  x: number,
+  footY: number,
+  step: number,
+  maxClimbStep: number,
+  headroom: number
+): boolean {
+  if (columns.length === 0) return false;
+  const index = Math.round(clamp(x / step, 0, columns.length - 1));
+  const column = columns[index];
+  if (!column || column.length === 0) return false;
+  for (const [top, bottom] of column) {
+    // A span overlapping the tank's vertical clearance [footY - headroom, footY] whose top
+    // rises above the maximum step-up height blocks horizontal movement.
+    if (top < footY && bottom > footY - headroom && footY - top > maxClimbStep) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function estimateSurfaceNormal(

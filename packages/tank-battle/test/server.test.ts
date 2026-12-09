@@ -679,6 +679,52 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
     expect(afterCliff.turn).toEqual({ kind: "finished", result: "win", winnerPlayerId: "p2" });
   });
 
+  it("blocks movement at unclimbable walls instead of treating them as abysses or teleporting into caverns", () => {
+    // Case 1: solid steep wall [350, 600] right next to ground at y=400
+    const wallState = startedState(100);
+    const wallStage = tankBattleStage(wallState.stageState);
+    const wallCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x >= 208) return [[350, WORLD_HEIGHT]];
+      return [[400, WORLD_HEIGHT]];
+    });
+    wallStage.terrainColumns = wallCols;
+    wallStage.terrain = terrainTopHeights(wallCols);
+    wallStage.tanks[0] = { ...wallStage.tanks[0]!, x: 200, y: 390, health: 100 };
+    wallState.stageState = wallStage as unknown as Record<string, unknown>;
+
+    const hitWall = tankBattleDefinition.applyAction(
+      { state: cloneState(wallState), now: 200 },
+      { playerId: "p1", clientActionId: "hit-solid-wall", expectedVersion: 2, type: "move", payload: { dx: 20 } }
+    );
+    const afterWall = tankBattleStage(hitWall.state.stageState);
+    expect(hitWall.state.phase).toBe("active");
+    expect(afterWall.tanks[0]!.health).toBe(100);
+    expect(afterWall.tanks[0]!.x).toBe(200);
+    expect(afterWall.tanks[0]!.y).toBe(390);
+
+    // Case 2: steep wall above an underground cavern [[350, 420], [500, 600]] must block instead of teleporting down
+    const cavernWallCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x >= 208) return [[350, 420], [500, WORLD_HEIGHT]];
+      return [[400, WORLD_HEIGHT]];
+    });
+    wallStage.terrainColumns = cavernWallCols;
+    wallStage.terrain = terrainTopHeights(cavernWallCols);
+    wallStage.tanks[0] = { ...wallStage.tanks[0]!, x: 200, y: 390, health: 100 };
+    wallState.stageState = wallStage as unknown as Record<string, unknown>;
+
+    const hitCavernWall = tankBattleDefinition.applyAction(
+      { state: cloneState(wallState), now: 200 },
+      { playerId: "p1", clientActionId: "hit-cavern-wall", expectedVersion: 2, type: "move", payload: { dx: 20 } }
+    );
+    const afterCavernWall = tankBattleStage(hitCavernWall.state.stageState);
+    expect(hitCavernWall.state.phase).toBe("active");
+    expect(afterCavernWall.tanks[0]!.health).toBe(100);
+    expect(afterCavernWall.tanks[0]!.x).toBe(200);
+    expect(afterCavernWall.tanks[0]!.y).toBe(390);
+  });
+
   it("drops a tank into an underground cave or abyss when a blast breaks through the crust underneath", () => {
     const state = startedState(100);
     const stage = tankBattleStage(state.stageState);
