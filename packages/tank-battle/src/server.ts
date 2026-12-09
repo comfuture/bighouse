@@ -38,6 +38,10 @@ import {
   type TrajectoryResult
 } from "./physics";
 import {
+  CRATE_EXPLOSION_RADIUS,
+  CRATE_MAX_DAMAGE,
+  CRATE_MAX_PARTICLE_DAMAGE,
+  CRATE_SPLASH_RADIUS,
   GRENADE_FUSE_DEFAULT,
   GRENADE_FUSE_MAX,
   GRENADE_FUSE_MIN,
@@ -51,6 +55,7 @@ import {
   type AirdropRecord,
   type BattlePoint,
   type BotAimHistoryEntry,
+  type CrateExplosion,
   type LastShot,
   type PendingShotResolution,
   type ShotDamage,
@@ -262,6 +267,11 @@ export const tankBattleDefinition = defineGameDefinition(gameMetadata, {
           debrisSeed: stage.lastShot.debrisSeed
         }, context.now));
       }
+      if (stage.lastShot.crateExplosions && stage.lastShot.crateExplosions.length > 0) {
+        events.push(event("tankBattle.supplyExploded", "public", {
+          crates: stage.lastShot.crateExplosions as unknown as JsonObject[]
+        }, context.now));
+      }
     }
     for (const entry of resolution.damage) {
       events.push(event("tankBattle.tankDamaged", "public", entry as unknown as JsonObject, context.now));
@@ -374,7 +384,7 @@ export const tankBattleDefinition = defineGameDefinition(gameMetadata, {
       instructions: [
         "Choose a Tank Battle move to win the game. Coordinates are pixels with y increasing downward.",
         "Terrain gives the ground y at each terrainStep along x. Positive wind blows right.",
-        "megaBlast has a wider effect, warhead deals high direct damage, grenade bounces and explodes after a fuse, and scatter splits into 5 mini-missiles."
+        "megaBlast has a wider effect, warhead deals high direct damage, grenade bounces and explodes after a fuse, and scatter splits into 5 mini-missiles. Shooting dropped supply crates detonates them with splash damage."
       ].join(" "),
       state: {
         shooter: { x: shooter.x, y: shooter.y, health: shooter.health, facing: tankFacing(shooter) },
@@ -542,16 +552,19 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
   const resolvedTanks = stage.tanks.map((tank) => ({ ...tank }));
   const oldTankY = new Map<string, number>(resolvedTanks.map((tank) => [tank.playerId, tank.y]));
 
+  const activeCrates = stage.supplyCrates ?? [];
   type BlastEvent = {
     impact: BattlePoint;
     directHitPlayerId?: string;
+    directHitCrateId?: number;
     explosionRadius: number;
     maxDamage: number;
     particleSplashRadius: number;
     maxParticleDamage: number;
     subIndex: number;
+    chainDepth: number;
   };
-  const blasts: BlastEvent[] = [];
+  const pendingBlasts: BlastEvent[] = [];
 
   let lastShot: LastShot;
   let botTrajectory: TrajectoryResult;
@@ -575,13 +588,14 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     });
     botTrajectory = grenade;
     if (grenade.impact) {
-      blasts.push({
+      pendingBlasts.push({
         impact: grenade.impact,
         explosionRadius: stats.explosionRadius,
         maxDamage: stats.maxDamage,
         particleSplashRadius: stats.particleSplashRadius,
         maxParticleDamage: stats.maxParticleDamage,
-        subIndex: 0
+        subIndex: 0,
+        chainDepth: 0
       });
     }
     const replayDurationMs = grenade.impact
@@ -618,6 +632,7 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
       terrain: stage.terrain,
       terrainColumns: baseColumns,
       tanks: stage.tanks,
+      crates: activeCrates,
       shooterPlayerId: action.playerId,
       worldWidth: stage.worldWidth,
       worldHeight: stage.worldHeight,
@@ -631,14 +646,16 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     };
     scatter.subShots.forEach((sub, idx) => {
       if (sub.impact) {
-        blasts.push({
+        pendingBlasts.push({
           impact: sub.impact,
           ...(sub.directHitPlayerId ? { directHitPlayerId: sub.directHitPlayerId } : {}),
+          ...(sub.directHitCrateId !== undefined ? { directHitCrateId: sub.directHitCrateId } : {}),
           explosionRadius: sub.explosionRadius,
           maxDamage: sub.maxDamage,
           particleSplashRadius: stats.particleSplashRadius,
           maxParticleDamage: stats.maxParticleDamage,
-          subIndex: idx
+          subIndex: idx,
+          chainDepth: 0
         });
       }
     });
@@ -658,8 +675,8 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
       wind: firedWind,
       trajectory: scatter.trajectory,
       result: scatter.result,
-      explosionRadius: blasts.length > 0 ? stats.explosionRadius : 0,
-      maxDamage: blasts.length > 0 ? stats.maxDamage : 0,
+      explosionRadius: pendingBlasts.length > 0 ? stats.explosionRadius : 0,
+      maxDamage: pendingBlasts.length > 0 ? stats.maxDamage : 0,
       damage: [],
       debrisSeed,
       replayDurationMs,
@@ -680,6 +697,7 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
       terrain: stage.terrain,
       terrainColumns: baseColumns,
       tanks: stage.tanks,
+      crates: activeCrates,
       shooterPlayerId: action.playerId,
       worldWidth: stage.worldWidth,
       worldHeight: stage.worldHeight,
@@ -687,14 +705,16 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     });
     botTrajectory = trajectory;
     if (trajectory.impact) {
-      blasts.push({
+      pendingBlasts.push({
         impact: trajectory.impact,
         ...(trajectory.directHitPlayerId ? { directHitPlayerId: trajectory.directHitPlayerId } : {}),
+        ...(trajectory.directHitCrateId !== undefined ? { directHitCrateId: trajectory.directHitCrateId } : {}),
         explosionRadius: stats.explosionRadius,
         maxDamage: stats.maxDamage,
         particleSplashRadius: stats.particleSplashRadius,
         maxParticleDamage: stats.maxParticleDamage,
-        subIndex: 0
+        subIndex: 0,
+        chainDepth: 0
       });
     }
     lastShot = {
@@ -719,7 +739,7 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     };
   }
 
-  // Apply all blast craters and accumulate direct/blast/particle damage per tank
+  // Process all blasts plus secondary/chain-reaction supply crate explosions
   const accByPlayer = new Map<string, {
     directHitDamage: number;
     blastDamage: number;
@@ -728,8 +748,13 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     particleSplashRadius: number;
     minImpactDistance: number;
   }>();
+  const detonatedCrateIds = new Set<number>();
+  const crateExplosions: CrateExplosion[] = [];
+  let totalProcessedBlasts = 0;
 
-  for (const blast of blasts) {
+  for (let queueIdx = 0; queueIdx < pendingBlasts.length; queueIdx += 1) {
+    const blast = pendingBlasts[queueIdx]!;
+    totalProcessedBlasts += 1;
     resolvedColumns = carveTerrainColumns(
       resolvedColumns,
       blast.impact,
@@ -768,7 +793,7 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
             explosionRadius: blast.explosionRadius,
             splashRadius: blast.particleSplashRadius,
             maxParticleDamage: blast.maxParticleDamage,
-            seed: debrisSeed + blast.subIndex * 31
+            seed: debrisSeed + blast.subIndex * 31 + queueIdx * 17
           })
         : {
             damage: 0,
@@ -785,11 +810,48 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
       existing.particleSplashRadius = Math.max(existing.particleSplashRadius, particle.splashRadius);
       accByPlayer.set(tank.playerId, existing);
     }
+
+    // Any supply crate struck directly or caught in this blast detonates with splash damage!
+    for (const crate of activeCrates) {
+      if (detonatedCrateIds.has(crate.id)) continue;
+      const hitByBlast =
+        blast.directHitCrateId === crate.id ||
+        Math.hypot(blast.impact.x - crate.x, blast.impact.y - crate.y) <= blast.explosionRadius * 1.05;
+      if (!hitByBlast) continue;
+      detonatedCrateIds.add(crate.id);
+      const nextDepth = blast.chainDepth + 1;
+      crateExplosions.push({
+        crateId: crate.id,
+        x: crate.x,
+        y: crate.y,
+        item: crate.item,
+        explosionRadius: CRATE_EXPLOSION_RADIUS,
+        maxDamage: CRATE_MAX_DAMAGE,
+        delayMs: Math.min(600, nextDepth * 150)
+      });
+      pendingBlasts.push({
+        impact: { x: crate.x, y: crate.y },
+        explosionRadius: CRATE_EXPLOSION_RADIUS,
+        maxDamage: CRATE_MAX_DAMAGE,
+        particleSplashRadius: CRATE_SPLASH_RADIUS,
+        maxParticleDamage: CRATE_MAX_PARTICLE_DAMAGE,
+        subIndex: 100 + crate.id,
+        chainDepth: nextDepth
+      });
+    }
+  }
+
+  if (crateExplosions.length > 0) {
+    lastShot = {
+      ...lastShot,
+      crateExplosions,
+      replayDurationMs: Math.min(7_200, lastShot.replayDurationMs + Math.min(750, 260 + crateExplosions.length * 150))
+    };
   }
 
   // Settle all tanks onto post-blast 2D terrain (cave landings with fall damage, or abyss instant defeat!)
   const damage: ShotDamage[] = [];
-  if (blasts.length > 0) {
+  if (totalProcessedBlasts > 0) {
     for (const tank of resolvedTanks) {
       if (tank.health <= 0) continue;
       const acc = accByPlayer.get(tank.playerId);
@@ -836,13 +898,10 @@ function applyFireAction(context: GameContext, action: ClientGameAction): Action
     }
   }
 
-  // Update existing supply crates after terrain carving (drop into caves or vanish if destroyed/abyss)
+  // Surviving un-detonated supply crates settle onto post-blast terrain or drop into the abyss
   const resolvedCrates: SupplyCrate[] = [];
-  for (const crate of stage.supplyCrates ?? []) {
-    const destroyedByBlast = blasts.some(
-      (b) => Math.hypot(b.impact.x - crate.x, b.impact.y - crate.y) <= b.explosionRadius * 0.92
-    );
-    if (destroyedByBlast) continue;
+  for (const crate of activeCrates) {
+    if (detonatedCrateIds.has(crate.id)) continue;
     const supportY = findSupportSurfaceY(resolvedColumns, crate.x, crate.y + 12, stage.terrainStep, 4);
     if (supportY === null) continue;
     resolvedCrates.push({ ...crate, y: Math.round((supportY - 12) * 10) / 10 });
