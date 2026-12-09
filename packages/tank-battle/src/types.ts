@@ -4,7 +4,21 @@ export const TERRAIN_STEP = 8;
 export const MAX_HEALTH = 100;
 export const TURN_MS = 45_000;
 
-export type TankItem = "megaBlast" | "warhead" | "scope";
+export const GRENADE_FUSE_MIN = 1;
+export const GRENADE_FUSE_MAX = 5;
+export const GRENADE_FUSE_DEFAULT = 3;
+export const SCATTER_SUB_COUNT = 5;
+export const SUPPLY_DROP_INTERVAL_TURNS = 3;
+export const MAX_ACTIVE_CRATES = 4;
+export const MAX_MOVE_STEP_PX = 36;
+export const FALL_DAMAGE_THRESHOLD_PX = 42;
+
+/** A vertical solid terrain interval `[topY, bottomY]` where `0 <= topY < bottomY <= WORLD_HEIGHT`. */
+export type TerrainSpan = [number, number];
+/** Ordered top-to-bottom non-overlapping solid spans at one x column. Empty `[]` is a bottomless abyss. */
+export type TerrainColumn = TerrainSpan[];
+
+export type TankItem = "megaBlast" | "warhead" | "scope" | "grenade" | "scatter";
 export type TankItemSelection = TankItem | "none";
 
 export type TankItems = Record<TankItem, number>;
@@ -12,6 +26,23 @@ export type TankItems = Record<TankItem, number>;
 export type BattlePoint = {
   x: number;
   y: number;
+  tMs?: number;
+};
+
+export type GrenadeBounce = {
+  x: number;
+  y: number;
+  tMs: number;
+  speed: number;
+};
+
+export type SubProjectileShot = {
+  trajectory: BattlePoint[];
+  result: "impact" | "miss";
+  impact?: BattlePoint;
+  directHitPlayerId?: string;
+  explosionRadius: number;
+  maxDamage: number;
 };
 
 export type TankState = {
@@ -21,8 +52,25 @@ export type TankState = {
   color: string;
   x: number;
   y: number;
+  facing?: -1 | 1;
   health: number;
   maxHealth: number;
+};
+
+export type SupplyCrate = {
+  id: number;
+  x: number;
+  y: number;
+  item: TankItem;
+  spawnedTurn: number;
+};
+
+export type AirdropRecord = {
+  id: number;
+  turnNumber: number;
+  direction: -1 | 1;
+  planeY: number;
+  crates: SupplyCrate[];
 };
 
 export type ShotDamage = {
@@ -34,6 +82,7 @@ export type ShotDamage = {
   particleSplashRadius: number;
   impactDistance: number;
   fallDamage: number;
+  fellIntoAbyss?: boolean;
   totalDamage: number;
   remainingHealth: number;
 };
@@ -65,11 +114,19 @@ export type LastShot = {
   damage: ShotDamage[];
   debrisSeed: number;
   replayDurationMs: number;
+  fuseSeconds?: number;
+  fuseDurationMs?: number;
+  bounces?: GrenadeBounce[];
+  splitPoint?: BattlePoint;
+  splitAtMs?: number;
+  subShots?: SubProjectileShot[];
 };
 
 export type PendingShotResolution = {
   terrain: number[];
+  terrainColumns?: TerrainColumn[];
   tanks: TankState[];
+  supplyCrates?: SupplyCrate[];
   damage: ShotDamage[];
   botAimUpdate?: {
     playerId: string;
@@ -84,7 +141,7 @@ export type PendingShotResolution = {
 export type TankTurn =
   /** No players seated yet. */
   | { kind: "idle" }
-  /** `playerId` may fire until `deadline`. */
+  /** `playerId` may move and fire until `deadline`. */
   | { kind: "aiming"; playerId: string; deadline: number }
   /** A shot is in the air: clients replay it until `deadline`, then `resolution` is applied. */
   | { kind: "resolving"; shooterPlayerId: string; deadline: number; resolution: PendingShotResolution }
@@ -98,9 +155,14 @@ export type TankBattleStageState = {
   terrainSeed: number;
   rngState: number;
   terrain: number[];
+  terrainColumns?: TerrainColumn[];
   gravity: number;
   wind: number;
   tanks: TankState[];
+  supplyCrates?: SupplyCrate[];
+  nextCrateId?: number;
+  nextAirdropFavoredSeat?: 0 | 1;
+  lastAirdrop?: AirdropRecord;
   turn: TankTurn;
   turnNumber: number;
   botAimHistory: Record<string, BotAimHistoryEntry>;
@@ -123,9 +185,12 @@ export type TankBattlePublicView = {
   worldHeight: number;
   terrainStep: number;
   terrain: number[];
+  terrainColumns?: TerrainColumn[];
   gravity: number;
   wind: number;
   players: TankBattlePlayerView[];
+  supplyCrates?: SupplyCrate[];
+  lastAirdrop?: AirdropRecord;
   turnPhase: "aiming" | "resolving";
   currentPlayerId?: string;
   turnNumber: number;

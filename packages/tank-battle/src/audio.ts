@@ -7,6 +7,13 @@ import sfxExplosionTankUrl from "./assets/audio/sfx_explosion_tank.wav?url";
 import sfxItemSelectUrl from "./assets/audio/sfx_item_select.wav?url";
 import sfxVictoryUrl from "./assets/audio/sfx_victory.wav?url";
 import sfxDefeatUrl from "./assets/audio/sfx_defeat.wav?url";
+import sfxTankMoveUrl from "./assets/audio/sfx_tank_move.wav?url";
+import sfxGrenadeBounceUrl from "./assets/audio/sfx_grenade_bounce.wav?url";
+import sfxGrenadeTickUrl from "./assets/audio/sfx_grenade_tick.wav?url";
+import sfxScatterSplitUrl from "./assets/audio/sfx_scatter_split.wav?url";
+import sfxPlaneFlybyUrl from "./assets/audio/sfx_plane_flyby.wav?url";
+import sfxCratePickupUrl from "./assets/audio/sfx_crate_pickup.wav?url";
+import sfxTankFallUrl from "./assets/audio/sfx_tank_fall.wav?url";
 
 type AudioContextConstructor = new () => AudioContext;
 
@@ -25,7 +32,14 @@ type SfxKey =
   | "explosion_tank"
   | "item_select"
   | "victory"
-  | "defeat";
+  | "defeat"
+  | "tank_move"
+  | "grenade_bounce"
+  | "grenade_tick"
+  | "scatter_split"
+  | "plane_flyby"
+  | "crate_pickup"
+  | "tank_fall";
 
 const SFX_URLS: Record<SfxKey, string> = {
   turret_gear: sfxTurretGearUrl,
@@ -35,7 +49,14 @@ const SFX_URLS: Record<SfxKey, string> = {
   explosion_tank: sfxExplosionTankUrl,
   item_select: sfxItemSelectUrl,
   victory: sfxVictoryUrl,
-  defeat: sfxDefeatUrl
+  defeat: sfxDefeatUrl,
+  tank_move: sfxTankMoveUrl,
+  grenade_bounce: sfxGrenadeBounceUrl,
+  grenade_tick: sfxGrenadeTickUrl,
+  scatter_split: sfxScatterSplitUrl,
+  plane_flyby: sfxPlaneFlybyUrl,
+  crate_pickup: sfxCratePickupUrl,
+  tank_fall: sfxTankFallUrl
 };
 
 type FlightSound = {
@@ -49,9 +70,16 @@ export type TankBattleAudioController = {
   /** Resume an existing context without creating one. */
   resume(): Promise<boolean>;
   playGearCreak(intensity?: number): void;
+  playTankMove(): void;
   playLaunch(): void;
   playFlight(): void;
   stopFlight(): void;
+  playGrenadeBounce(intensity?: number): void;
+  playGrenadeTick(urgent?: boolean): void;
+  playScatterSplit(): void;
+  playPlaneFlyby(): void;
+  playCratePickup(): void;
+  playTankFall(): void;
   playTerrainExplosion(): void;
   playTankExplosion(): void;
   playItemSelect(): void;
@@ -278,6 +306,23 @@ export function createTankBattleAudio(): TankBattleAudioController {
     });
   }
 
+  function playTankMove(): void {
+    if (playDecodedSfx("tank_move", { rate: 1.0, jitter: 0.06, volume: 0.62 })) return;
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 0.14,
+        type: "sawtooth",
+        startFrequency: 64,
+        endFrequency: 56,
+        peakGain: 0.055
+      });
+    });
+  }
+
   function playLaunch(): void {
     stopFlight();
     if (playDecodedSfx("cannon_fire", { jitter: 0.05, volume: 0.95 })) return;
@@ -388,6 +433,125 @@ export function createTankBattleAudio(): TankBattleAudioController {
       for (const source of currentFlight.sources) {
         source.stop(end + 0.02);
       }
+    });
+  }
+
+  function playGrenadeBounce(intensity = 0.7): void {
+    const amount = clamp(intensity, 0.25, 1);
+    if (playDecodedSfx("grenade_bounce", { rate: 0.94 + amount * 0.18, jitter: 0.05, volume: 0.55 + amount * 0.45 })) {
+      return;
+    }
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      // Metallic ring fallback
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 0.14,
+        type: "triangle",
+        startFrequency: 1_240,
+        endFrequency: 1_180,
+        peakGain: 0.09 * amount
+      });
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 0.09,
+        type: "sine",
+        startFrequency: 2_680,
+        endFrequency: 2_520,
+        peakGain: 0.06 * amount
+      });
+    });
+  }
+
+  function playGrenadeTick(urgent = false): void {
+    if (playDecodedSfx("grenade_tick", { rate: urgent ? 1.24 : 1.0, jitter: 0.02, volume: urgent ? 0.95 : 0.75 })) {
+      return;
+    }
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      const freq = urgent ? 1_920 : 1_520;
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 0.09,
+        type: "sine",
+        startFrequency: freq,
+        endFrequency: freq,
+        peakGain: 0.08
+      });
+    });
+  }
+
+  function playScatterSplit(): void {
+    if (playDecodedSfx("scatter_split", { jitter: 0.04, volume: 0.95 })) return;
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      playNoiseBurst(audioContext, synthGain!, {
+        start: now,
+        duration: 0.28,
+        filterType: "bandpass",
+        startFrequency: 1_900,
+        endFrequency: 650,
+        peakGain: 0.14
+      });
+    });
+  }
+
+  function playPlaneFlyby(): void {
+    if (playDecodedSfx("plane_flyby", { jitter: 0.03, volume: 0.82 })) return;
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 1.4,
+        type: "sawtooth",
+        startFrequency: 96,
+        endFrequency: 72,
+        peakGain: 0.07
+      });
+    });
+  }
+
+  function playCratePickup(): void {
+    if (playDecodedSfx("crate_pickup", { jitter: 0.02, volume: 0.92 })) return;
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+        playOscillatorSweep(audioContext, synthGain!, {
+          start: now + idx * 0.07,
+          duration: 0.14,
+          type: "triangle",
+          startFrequency: freq,
+          endFrequency: freq,
+          peakGain: 0.08
+        });
+      });
+    });
+  }
+
+  function playTankFall(): void {
+    if (playDecodedSfx("tank_fall", { jitter: 0.03, volume: 0.92 })) return;
+    const audioContext = runningContext();
+    if (!audioContext || !synthGain) return;
+    safely(() => {
+      const now = audioContext.currentTime;
+      playOscillatorSweep(audioContext, synthGain!, {
+        start: now,
+        duration: 0.55,
+        type: "sine",
+        startFrequency: 880,
+        endFrequency: 210,
+        peakGain: 0.1
+      });
     });
   }
 
@@ -569,9 +733,16 @@ export function createTankBattleAudio(): TankBattleAudioController {
     unlock: async () => resumeContext(createContext()),
     resume: async () => resumeContext(context),
     playGearCreak,
+    playTankMove,
     playLaunch,
     playFlight,
     stopFlight,
+    playGrenadeBounce,
+    playGrenadeTick,
+    playScatterSplit,
+    playPlaneFlyby,
+    playCratePickup,
+    playTankFall,
     playTerrainExplosion,
     playTankExplosion,
     playItemSelect,

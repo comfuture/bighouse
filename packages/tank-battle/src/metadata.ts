@@ -4,7 +4,7 @@ export const baseGameMetadata = {
   gameId: "tank-battle",
   adapterKey: "tank-battle",
   displayName: "Tank Battle",
-  description: "Turn-based artillery combat with destructible terrain, wind, gravity, power charging, and tactical items.",
+  description: "Turn-based artillery combat with mobile tanks, cliffs & underground caverns, timed grenades, scatter missiles, and supply airdrops.",
   minPlayers: 2,
   maxPlayers: 2,
   category: "action"

@@ -11,6 +11,12 @@ import tanksSheetUrl from "./assets/images/tanks_sheet.png?url";
 import barrelProjectileSheetUrl from "./assets/images/barrel_projectile_sheet.png?url";
 import explosionSheetUrl from "./assets/images/explosion_sheet.png?url";
 import itemsSheetUrl from "./assets/images/items_sheet.png?url";
+import supplyPlaneUrl from "./assets/images/supply_plane.png?url";
+import supplyCrateParachuteUrl from "./assets/images/supply_crate_parachute.png?url";
+import supplyCrateUrl from "./assets/images/supply_crate.png?url";
+import grenadeSpriteUrl from "./assets/images/grenade_sprite.png?url";
+import scatterMissileSpriteUrl from "./assets/images/scatter_missile_sprite.png?url";
+import scatterSubmissileUrl from "./assets/images/scatter_submissile.png?url";
 import {
   BARREL_FRAME_INDEX,
   BARREL_PROJECTILE_SHEET_SPEC,
@@ -23,7 +29,10 @@ import {
   TANK_SHEET_SPEC,
   createInitialClouds,
   createInitialWindStreaks,
+  evaluateAirdropPlane,
+  evaluateParachuteDrop,
   evaluateTankPose,
+  grenadeCountdownSeconds,
   resolveTankAnimState,
   selectExplosionFrame,
   shotPlaybackFrame,
@@ -33,12 +42,21 @@ import {
   type WindStreak
 } from "./animation";
 import { createTankBattleAudio, type TankBattleAudioController } from "./audio";
-import { clamp, simulateTrajectory, tankFacing } from "./physics";
-import type {
-  LastShot,
-  TankBattlePrivateView,
-  TankBattlePublicView,
-  TankItemSelection
+import { clamp, resolveTerrainColumns, simulateTrajectory, tankFacing } from "./physics";
+import {
+  GRENADE_FUSE_DEFAULT,
+  GRENADE_FUSE_MAX,
+  GRENADE_FUSE_MIN,
+  TURN_MS,
+  type AirdropRecord,
+  type BattlePoint,
+  type LastShot,
+  type SupplyCrate,
+  type TankBattlePrivateView,
+  type TankBattlePublicView,
+  type TankItem,
+  type TankItemSelection,
+  type TerrainColumn
 } from "./types";
 export { gameMetadata } from "./client-metadata";
 
@@ -62,13 +80,22 @@ type BattleButton = {
   container: Phaser.GameObjects.Container;
   background: Phaser.GameObjects.Rectangle;
   label: Phaser.GameObjects.Text;
-  icon?: Phaser.GameObjects.Sprite;
+  icon?: Phaser.GameObjects.Sprite | Phaser.GameObjects.Image;
 };
 
 type TankVisual = {
   aura: Phaser.GameObjects.Arc;
   barrel: Phaser.GameObjects.Sprite;
   hull: Phaser.GameObjects.Sprite;
+  displayX: number;
+  displayY: number;
+};
+
+type CrateVisual = {
+  container: Phaser.GameObjects.Container;
+  sprite: Phaser.GameObjects.Image;
+  tag: Phaser.GameObjects.Text;
+  glow: Phaser.GameObjects.Arc;
 };
 
 type ActiveExplosion = {
@@ -77,12 +104,38 @@ type ActiveExplosion = {
   durationMs: number;
 };
 
+type ParachuteAnim = {
+  crate: SupplyCrate;
+  sprite: Phaser.GameObjects.Image;
+  startedAt?: number;
+  releaseProgress: number;
+  durationMs: number;
+  startX: number;
+  startY: number;
+  landed: boolean;
+};
+
+type AirdropAnimation = {
+  record: AirdropRecord;
+  startedAt: number;
+  planeDurationMs: number;
+  planeSprite: Phaser.GameObjects.Image;
+  parachutes: ParachuteAnim[];
+  lastTrailAt: number;
+};
+
 type ShotAnimation = {
   shot: LastShot;
   startedAt: number;
   baseView: TankBattlePublicView;
   impactStartedAt?: number;
   lastTrailAt: number;
+  nextBounceIdx: number;
+  lastTickSecond: number;
+  splitTriggered: boolean;
+  subSprites: Phaser.GameObjects.Image[];
+  subImpacted: boolean[];
+  grenadeRotation: number;
 };
 
 type QueuedShotAnimation = Pick<ShotAnimation, "shot" | "baseView">;
@@ -91,6 +144,7 @@ type TankBattleLocalState = {
   selectedItem: TankItemSelection;
   angle: number;
   power: number;
+  grenadeFuse: number;
   lastOwnShotPower?: number;
 };
 
@@ -104,6 +158,13 @@ type TankBattleLayout = {
   aimHeight: number;
   hudCenterX: number;
   playerRightX: number;
+  move: {
+    leftX: number;
+    rightX: number;
+    y: number;
+    buttonWidth: number;
+    buttonHeight: number;
+  };
   angle: {
     minusX: number;
     plusX: number;
@@ -112,6 +173,7 @@ type TankBattleLayout = {
     buttonHeight: number;
     textX: number;
     textY: number;
+    helpX: number;
     helpY: number;
   };
   items: {
@@ -119,9 +181,14 @@ type TankBattleLayout = {
     startY: number;
     stepX: number;
     stepY: number;
+    columns: number;
     width: number;
     height: number;
     fontSize: number;
+  };
+  fuse: {
+    centerX: number;
+    y: number;
   };
   mute: {
     x: number;
@@ -152,46 +219,59 @@ const standardLayout: TankBattleLayout = {
   battleWidth: 1000,
   battleHeight: 600,
   aimWidth: 1000,
-  aimHeight: 800,
+  aimHeight: 600,
   hudCenterX: 500,
   playerRightX: 972,
+  move: {
+    leftX: 46,
+    rightX: 104,
+    y: 650,
+    buttonWidth: 50,
+    buttonHeight: 54
+  },
   angle: {
-    minusX: 54,
-    plusX: 254,
-    y: 653,
-    buttonWidth: 72,
-    buttonHeight: 56,
-    textX: 154,
-    textY: 638,
-    helpY: 674
+    minusX: 164,
+    plusX: 280,
+    y: 650,
+    buttonWidth: 46,
+    buttonHeight: 54,
+    textX: 222,
+    textY: 642,
+    helpX: 162,
+    helpY: 688
   },
   items: {
-    startX: 385,
-    startY: 650,
-    stepX: 162,
+    startX: 358,
+    startY: 652,
+    stepX: 94,
     stepY: 0,
-    width: 152,
+    columns: 6,
+    width: 88,
+    height: 70,
+    fontSize: 11
+  },
+  fuse: {
+    centerX: 500,
+    y: 576
+  },
+  mute: {
+    x: 936,
+    y: 652,
+    width: 104,
     height: 62,
     fontSize: 13
   },
-  mute: {
-    x: 896,
-    y: 650,
-    width: 168,
-    height: 56,
-    fontSize: 15
-  },
   power: {
     textX: 36,
-    textY: 744,
+    textY: 746,
     gaugeX: 166,
-    gaugeY: 744,
+    gaugeY: 746,
     gaugeWidth: 488,
     gaugeHeight: 20,
-    markerLabelY: 718,
-    labelsY: 774,
+    markerLabelY: 720,
+    labelsY: 776,
     helpX: 410,
-    helpY: 774
+    helpY: 776
   },
   fire: { x: 838, y: 753, width: 276, height: 64, fontSize: 20 }
 };
@@ -206,24 +286,37 @@ const compactLandscapeLayout: TankBattleLayout = {
   aimHeight: 600,
   hudCenterX: 500,
   playerRightX: 972,
+  move: {
+    leftX: 1084,
+    rightX: 1172,
+    y: 124,
+    buttonWidth: 76,
+    buttonHeight: 84
+  },
   angle: {
-    minusX: 1092,
-    plusX: 1408,
-    y: 140,
-    buttonWidth: 144,
-    buttonHeight: 144,
-    textX: 1250,
-    textY: 88,
-    helpY: 190
+    minusX: 1296,
+    plusX: 1428,
+    y: 124,
+    buttonWidth: 74,
+    buttonHeight: 84,
+    textX: 1362,
+    textY: 66,
+    helpX: 1250,
+    helpY: 186
   },
   items: {
-    startX: 1092,
-    startY: 318,
-    stepX: 158,
-    stepY: 0,
-    width: 144,
-    height: 144,
-    fontSize: 13
+    startX: 1094,
+    startY: 272,
+    stepX: 154,
+    stepY: 84,
+    columns: 3,
+    width: 142,
+    height: 74,
+    fontSize: 12
+  },
+  fuse: {
+    centerX: 500,
+    y: 576
   },
   mute: {
     x: 118,
@@ -255,6 +348,8 @@ const EXPLOSION_ANIM_MS = 520;
 const FIRE_POSE_MS = 420;
 const HIT_POSE_MS = 460;
 const MAX_WIND_SPEED = 12;
+const MOVE_STEP_PX = 20;
+const MOVE_SEND_INTERVAL_MS = 95;
 
 const TEX_SKY = "tb-sky-backdrop";
 const TEX_MOUNTAINS = "tb-parallax-mountains";
@@ -265,16 +360,27 @@ const TEX_TANKS = "tb-tanks";
 const TEX_WEAPONS = "tb-weapons";
 const TEX_EXPLOSION = "tb-explosion";
 const TEX_ITEMS = "tb-items";
+const TEX_SUPPLY_PLANE = "tb-supply-plane";
+const TEX_CRATE_PARACHUTE = "tb-crate-parachute";
+const TEX_SUPPLY_CRATE = "tb-supply-crate";
+const TEX_GRENADE = "tb-grenade";
+const TEX_SCATTER_MISSILE = "tb-scatter-missile";
+const TEX_SCATTER_SUBMISSILE = "tb-scatter-submissile";
 
 const TANK_SPRITE_SCALE = 0.72;
 const TANK_GROUND_ORIGIN_Y = 108 / 128;
 const BARREL_SPRITE_SCALE = 0.52;
 const BARREL_PIVOT_ORIGIN_X = 25 / 128;
 
-const itemLabels: Record<Exclude<TankItemSelection, "none">, string> = {
+const weaponOrder: readonly TankItemSelection[] = ["none", "grenade", "scatter", "megaBlast", "warhead", "scope"];
+
+const weaponLabels: Record<TankItemSelection, string> = {
+  none: "기본 포탄",
+  grenade: "수류탄",
+  scatter: "산탄",
   megaBlast: "광역 폭탄",
   warhead: "고폭탄",
-  scope: "궤도 스코프"
+  scope: "스코프"
 };
 
 export function mountGame(container: HTMLElement, context: GameClientContext): MountedGameClient {
@@ -379,12 +485,17 @@ class TankBattleScene extends Phaser.Scene {
   private lastTerrainSignature = "";
 
   private readonly tankVisuals = new Map<string, TankVisual>();
+  private readonly crateVisuals = new Map<number, CrateVisual>();
   private tankOverlayGraphics?: Phaser.GameObjects.Graphics;
   private previewGraphics?: Phaser.GameObjects.Graphics;
   private hudGraphics?: Phaser.GameObjects.Graphics;
   private windGraphics?: Phaser.GameObjects.Graphics;
+  private turnTimerGraphics?: Phaser.GameObjects.Graphics;
   private powerGaugeGraphics?: Phaser.GameObjects.Graphics;
   private projectileSprite?: Phaser.GameObjects.Sprite;
+  private extraProjectileImage?: Phaser.GameObjects.Image;
+  private grenadeCountdownBg?: Phaser.GameObjects.Arc;
+  private grenadeCountdownText?: Phaser.GameObjects.Text;
 
   private statusText?: Phaser.GameObjects.Text;
   private windText?: Phaser.GameObjects.Text;
@@ -393,32 +504,49 @@ class TankBattleScene extends Phaser.Scene {
   private powerText?: Phaser.GameObjects.Text;
   private lastPowerText?: Phaser.GameObjects.Text;
   private playerTexts: Phaser.GameObjects.Text[] = [];
-  private itemButtons = new Map<Exclude<TankItemSelection, "none">, BattleButton>();
+  private weaponButtons = new Map<TankItemSelection, BattleButton>();
+  private moveButtons: BattleButton[] = [];
   private angleButtons: BattleButton[] = [];
+  private fuseContainer?: Phaser.GameObjects.Container;
+  private fuseButtons = new Map<number, BattleButton>();
   private fireButton?: BattleButton;
   private muteButton?: BattleButton;
 
   private selectedItem: TankItemSelection = "none";
+  private grenadeFuse = GRENADE_FUSE_DEFAULT;
   private angle = 45;
   private power = 55;
   private lastOwnShotPower: number | undefined;
   private chargeStartedAt: number | undefined;
   private chargingPointerId: number | undefined;
   private awaitingSnapshot = false;
+  private awaitingKind: "move" | "fire" | undefined;
+  private pendingFireAfterMove: Record<string, unknown> | undefined;
   private shotAnimation: ShotAnimation | undefined;
   private readonly shotAnimationQueue: QueuedShotAnimation[] = [];
   private readonly activeExplosions: ActiveExplosion[] = [];
+  private activeAirdrop: AirdropAnimation | undefined;
+  private seenAirdropId: number | undefined;
   private readonly tankFireTimes = new Map<string, number>();
   private readonly tankHitTimes = new Map<string, number>();
+  private readonly tankMoveTimes = new Map<string, number>();
   private readonly shownDamageShotIds = new Set<number>();
   private readonly damageLabels = new Set<Phaser.GameObjects.Text>();
   private seenShotId: number | undefined;
   private playedOutcomeKey: string | undefined;
   private lastUiSecond = -1;
   private lastSmokeEmitAt = 0;
+
   private readonly heldAngleKeys = new Set<string>();
   private angleHoldStartedAt: number | undefined;
   private nextGearCreakAt = 0;
+
+  private readonly heldMoveKeys = new Set<string>();
+  private heldMoveButtonDir: -1 | 0 | 1 = 0;
+  private nextMoveSendAt = 0;
+  private nextMoveAudioAt = 0;
+  private lastMoveDustAt = 0;
+
   private activeAimPointerId: number | undefined;
   private flightSafetyTimer: Phaser.Time.TimerEvent | undefined;
   private soundingShotId: number | undefined;
@@ -438,6 +566,7 @@ class TankBattleScene extends Phaser.Scene {
     this.layout = layout;
     const view = getClient().publicView;
     this.seenShotId = view.lastShot?.id;
+    this.seenAirdropId = view.lastAirdrop?.id;
     if (view.lastShot?.resolved) this.shownDamageShotIds.add(view.lastShot.id);
     if (view.roomPhase === "active" && view.lastShot && !view.lastShot.resolved) {
       this.shotAnimationQueue.push({ shot: view.lastShot, baseView: clonePublicView(view) });
@@ -446,6 +575,7 @@ class TankBattleScene extends Phaser.Scene {
       this.selectedItem = localState.selectedItem;
       this.angle = localState.angle;
       this.power = localState.power;
+      this.grenadeFuse = localState.grenadeFuse;
       this.lastOwnShotPower = localState.lastOwnShotPower;
     }
   }
@@ -459,6 +589,7 @@ class TankBattleScene extends Phaser.Scene {
       selectedItem: this.selectedItem,
       angle: this.angle,
       power: this.power,
+      grenadeFuse: this.grenadeFuse,
       ...(this.lastOwnShotPower === undefined ? {} : { lastOwnShotPower: this.lastOwnShotPower })
     };
   }
@@ -467,6 +598,12 @@ class TankBattleScene extends Phaser.Scene {
     this.load.image(TEX_SKY, skyBackdropUrl);
     this.load.image(TEX_MOUNTAINS, parallaxMountainsUrl);
     this.load.image(TEX_TERRAIN_TILE, terrainTileUrl);
+    this.load.image(TEX_SUPPLY_PLANE, supplyPlaneUrl);
+    this.load.image(TEX_CRATE_PARACHUTE, supplyCrateParachuteUrl);
+    this.load.image(TEX_SUPPLY_CRATE, supplyCrateUrl);
+    this.load.image(TEX_GRENADE, grenadeSpriteUrl);
+    this.load.image(TEX_SCATTER_MISSILE, scatterMissileSpriteUrl);
+    this.load.image(TEX_SCATTER_SUBMISSILE, scatterSubmissileUrl);
     this.load.spritesheet(TEX_CLOUDS, cloudsSheetUrl, {
       frameWidth: CLOUDS_SHEET_SPEC.frameWidth,
       frameHeight: CLOUDS_SHEET_SPEC.frameHeight
@@ -497,15 +634,39 @@ class TankBattleScene extends Phaser.Scene {
     this.previewGraphics = this.add.graphics().setDepth(3);
     this.hudGraphics = this.add.graphics().setDepth(10);
     this.windGraphics = this.add.graphics().setDepth(11);
+    this.turnTimerGraphics = this.add.graphics().setDepth(11.5);
     this.projectileSprite = this.add
       .sprite(0, 0, TEX_WEAPONS, PROJECTILE_FRAME_BY_ITEM.none)
       .setScale(0.46)
       .setDepth(7)
       .setVisible(false);
+    this.extraProjectileImage = this.add
+      .image(0, 0, TEX_GRENADE)
+      .setScale(0.32)
+      .setDepth(7.2)
+      .setVisible(false);
+    this.grenadeCountdownBg = this.add
+      .circle(0, 0, 14, 0x091224, 0.9)
+      .setStrokeStyle(2.5, 0xfde047, 1)
+      .setDepth(9.4)
+      .setVisible(false);
+    this.grenadeCountdownText = this.add
+      .text(0, 0, "", {
+        fontFamily: "Inter, Pretendard, system-ui, sans-serif",
+        fontSize: "16px",
+        fontStyle: "bold",
+        color: "#fde047",
+        stroke: "#091224",
+        strokeThickness: 4
+      })
+      .setOrigin(0.5)
+      .setDepth(9.5)
+      .setVisible(false);
 
     this.createParticleTextures();
     this.createHud();
     this.createControls();
+    this.createFuseSelector();
 
     const initialView = this.getClient().publicView;
     this.initialTerrain = [...initialView.terrain];
@@ -529,6 +690,7 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
+    this.updateHeldMove(time);
     this.updateHeldAngle(time, delta);
     if (this.chargeStartedAt !== undefined) {
       this.power = chargedPower(time - this.chargeStartedAt);
@@ -537,14 +699,18 @@ class TankBattleScene extends Phaser.Scene {
     if (this.shotAnimation) {
       this.updateShotAnimation(time);
     }
+    if (this.activeAirdrop) {
+      this.updateAirdropAnimation(time);
+    }
     this.updateAtmosphere(time, delta);
-    this.updateTanksTick(time);
+    this.updateTanksTick(time, delta);
+    this.updateCratesTick(time);
     this.updateExplosions(time);
     this.emitDamagedTankSmoke(time);
 
-    const second = Math.floor(time / 250);
-    if (second !== this.lastUiSecond) {
-      this.lastUiSecond = second;
+    const quarter = Math.floor(time / 125);
+    if (quarter !== this.lastUiSecond) {
+      this.lastUiSecond = quarter;
       this.renderStatus();
     }
   }
@@ -552,14 +718,65 @@ class TankBattleScene extends Phaser.Scene {
   applySnapshot(next: TankBattleClient, previous: TankBattleClient): void {
     if (next.version !== previous.version) {
       this.awaitingSnapshot = false;
+      this.awaitingKind = undefined;
+      if (this.pendingFireAfterMove && this.canAim()) {
+        const queuedPayload = this.pendingFireAfterMove;
+        this.pendingFireAfterMove = undefined;
+        this.awaitingSnapshot = true;
+        this.awaitingKind = "fire";
+        this.tankFireTimes.set(next.playerId, this.time.now);
+        this.startFlightAudio(next.publicView.turnNumber, (queuedPayload.item as TankItemSelection) ?? "none");
+        next.sendAction({ type: "fire", payload: queuedPayload });
+      }
     } else if (
       this.awaitingSnapshot &&
       (next.actionErrorRevision !== previous.actionErrorRevision || (previous.connected && !next.connected))
     ) {
       this.awaitingSnapshot = false;
+      this.awaitingKind = undefined;
+      this.pendingFireAfterMove = undefined;
       this.stopFlightAudio();
       this.renderPowerAndPreview();
       this.refreshButtonStyles();
+    }
+
+    // Detect tank movement / fall / crate pickup outside shot animations
+    if (this.sys.isActive()) {
+      for (const nextTank of next.publicView.players) {
+        const prevTank = previous.publicView.players.find((p) => p.playerId === nextTank.playerId);
+        if (!prevTank) continue;
+        if (Math.abs(nextTank.x - prevTank.x) > 0.5) {
+          this.tankMoveTimes.set(nextTank.playerId, this.time.now);
+        }
+        // Detect fall damage / abyss fall during movement
+        if (!this.shotAnimation && nextTank.y - prevTank.y > 30) {
+          this.audio.playTankFall();
+          if (nextTank.health <= 0 && prevTank.health > 0) {
+            this.spawnFloatingBanner(nextTank.x, Math.min(this.layout.battleHeight - 40, prevTank.y - 20), "낙사!", "#fb7185", "24px");
+          } else if (nextTank.health < prevTank.health) {
+            this.spawnFloatingBanner(nextTank.x, nextTank.y - 76, `추락 -${prevTank.health - nextTank.health}`, "#fb923c", "19px");
+          }
+        }
+        // Detect supply crate pickup
+        const items: TankItem[] = ["grenade", "scatter", "megaBlast", "warhead", "scope"];
+        for (const item of items) {
+          const prevCount = prevTank.itemCounts?.[item] ?? 0;
+          const nextCount = nextTank.itemCounts?.[item] ?? 0;
+          if (nextCount > prevCount) {
+            this.audio.playCratePickup();
+            this.spawnFloatingBanner(nextTank.x, nextTank.y - 84, `+1 ${weaponLabels[item]}!`, "#fde047", "19px");
+          }
+        }
+      }
+    }
+
+    // Detect new airdrop event and launch airplane flyby + parachute animation
+    const airdrop = next.publicView.lastAirdrop;
+    if (airdrop && airdrop.id !== this.seenAirdropId) {
+      this.seenAirdropId = airdrop.id;
+      if (this.sys.isActive()) {
+        this.beginAirdropAnimation(airdrop);
+      }
     }
 
     const shot = next.publicView.lastShot;
@@ -569,9 +786,11 @@ class TankBattleScene extends Phaser.Scene {
       this.playedOutcomeKey = undefined;
       if (previous.publicView.lastShot && next.publicView.turnNumber <= 1) {
         this.shotAnimationQueue.length = 0;
+        this.clearActiveShotVisuals();
         this.shotAnimation = undefined;
-        this.projectileSprite?.setVisible(false);
         this.stopFlightAudio();
+        this.clearAirdropAnimation();
+        this.seenAirdropId = next.publicView.lastAirdrop?.id;
         for (const label of this.damageLabels) {
           this.tweens.killTweensOf(label);
           label.destroy();
@@ -602,12 +821,10 @@ class TankBattleScene extends Phaser.Scene {
 
     if (!this.sys.isActive()) return;
 
-    // Show authoritative damage popups & hit reactions as soon as resolved shot arrives
     if (shot?.resolved && shot.damage.length > 0 && !this.shownDamageShotIds.has(shot.id) && !this.shotAnimation) {
       this.presentShotDamage(shot, next.publicView);
     }
 
-    // Play victory/defeat fanfare once match ends (after replay finishes or immediately if already finished)
     if (next.publicView.result && !this.hasPendingPresentation) {
       this.playMatchOutcomeSound(next);
     }
@@ -619,6 +836,7 @@ class TankBattleScene extends Phaser.Scene {
   prepareDestroy(): void {
     this.cancelCharge();
     this.stopAngleAdjustment();
+    this.stopMoveInput();
     this.activeAimPointerId = undefined;
     this.shotAnimationQueue.length = 0;
     if (this.reducedMotionMedia && this.handleReducedMotionChange) {
@@ -639,11 +857,15 @@ class TankBattleScene extends Phaser.Scene {
     this.game.events.off(Phaser.Core.Events.BLUR, this.handleBlur, this);
     this.flightSafetyTimer?.remove(false);
     this.flightSafetyTimer = undefined;
+    this.clearActiveShotVisuals();
+    this.clearAirdropAnimation();
     this.audio.destroy();
     this.tweens.killAll();
     this.time.removeAllEvents();
     for (const exp of this.activeExplosions) exp.sprite.destroy();
     this.activeExplosions.length = 0;
+    for (const visual of this.crateVisuals.values()) visual.container.destroy();
+    this.crateVisuals.clear();
     if (this.textures.exists(TEX_TERRAIN_CANVAS)) {
       this.textures.remove(TEX_TERRAIN_CANVAS);
     }
@@ -710,9 +932,9 @@ class TankBattleScene extends Phaser.Scene {
       stroke: "#091224",
       strokeThickness: 3
     };
-    this.statusText = this.add.text(layout.hudCenterX, 102, "", { ...style, fontSize: "19px", fontStyle: "bold" }).setOrigin(0.5).setDepth(12);
+    this.statusText = this.add.text(layout.hudCenterX, 114, "", { ...style, fontSize: "18px", fontStyle: "bold" }).setOrigin(0.5).setDepth(12);
     this.windText = this.add.text(layout.hudCenterX, 20, "", { ...style, fontSize: "16px", fontStyle: "bold" }).setOrigin(0.5).setDepth(12);
-    this.gravityText = this.add.text(layout.hudCenterX, 71, "", { ...style, fontSize: "12px", color: "#cfe4ff", strokeThickness: 2 }).setOrigin(0.5).setDepth(12);
+    this.gravityText = this.add.text(layout.hudCenterX, 70, "", { ...style, fontSize: "12px", color: "#cfe4ff", strokeThickness: 2 }).setOrigin(0.5).setDepth(12);
     this.playerTexts = [
       this.add.text(28, 20, "", { ...style, fontSize: "16px", fontStyle: "bold" }).setDepth(12),
       this.add.text(layout.playerRightX, 20, "", { ...style, fontSize: "16px", fontStyle: "bold", align: "right" }).setOrigin(1, 0).setDepth(12)
@@ -723,52 +945,96 @@ class TankBattleScene extends Phaser.Scene {
     const layout = this.layout;
     this.drawControlsBackground();
 
+    // Tank movement buttons (◀ / ▶) for touch/mouse alongside ← → cursor keys
+    const moveLeft = this.createButton(
+      layout.move.leftX,
+      layout.move.y,
+      layout.move.buttonWidth,
+      layout.move.buttonHeight,
+      "◀",
+      () => undefined,
+      22
+    );
+    const moveRight = this.createButton(
+      layout.move.rightX,
+      layout.move.y,
+      layout.move.buttonWidth,
+      layout.move.buttonHeight,
+      "▶",
+      () => undefined,
+      22
+    );
+    moveLeft.container.on("pointerdown", () => {
+      if (!this.canAim()) return;
+      this.heldMoveButtonDir = -1;
+      this.nextMoveSendAt = 0;
+    });
+    moveRight.container.on("pointerdown", () => {
+      if (!this.canAim()) return;
+      this.heldMoveButtonDir = 1;
+      this.nextMoveSendAt = 0;
+    });
+    moveLeft.container.on("pointerup", () => {
+      if (this.heldMoveButtonDir === -1) this.heldMoveButtonDir = 0;
+    });
+    moveRight.container.on("pointerup", () => {
+      if (this.heldMoveButtonDir === 1) this.heldMoveButtonDir = 0;
+    });
+    moveLeft.container.on("pointerout", () => {
+      if (this.heldMoveButtonDir === -1) this.heldMoveButtonDir = 0;
+    });
+    moveRight.container.on("pointerout", () => {
+      if (this.heldMoveButtonDir === 1) this.heldMoveButtonDir = 0;
+    });
+    this.moveButtons = [moveLeft, moveRight];
+
     const minus = this.createButton(
       layout.angle.minusX,
       layout.angle.y,
       layout.angle.buttonWidth,
       layout.angle.buttonHeight,
-      "−",
+      "▼",
       () => this.changeAngle(-2),
-      30
+      20
     );
     const plus = this.createButton(
       layout.angle.plusX,
       layout.angle.y,
       layout.angle.buttonWidth,
       layout.angle.buttonHeight,
-      "+",
+      "▲",
       () => this.changeAngle(2),
-      30
+      20
     );
     this.angleButtons = [minus, plus];
     this.angleText = this.add.text(layout.angle.textX, layout.angle.textY, "", {
       fontFamily: "Inter, Pretendard, system-ui, sans-serif",
-      fontSize: "21px",
+      fontSize: "17px",
       fontStyle: "bold",
       color: "#ffffff",
       align: "center"
     }).setOrigin(0.5).setDepth(14);
-    this.add.text(layout.angle.textX, layout.angle.helpY, "← ↓  낮추기   ·   높이기  ↑ →", {
+    this.add.text(layout.angle.helpX, layout.angle.helpY, "←→ 이동  ·  ↑↓ 각도  ·  1~5 수류탄 초", {
       fontFamily: "Inter, Pretendard, system-ui, sans-serif",
-      fontSize: "12px",
+      fontSize: "11px",
       fontStyle: "bold",
       color: "#a9d8ff",
       align: "center"
     }).setOrigin(0.5).setDepth(14);
 
-    const itemEntries = ["megaBlast", "warhead", "scope"] as const;
-    itemEntries.forEach((item, index) => {
-      const button = this.createItemButton(
-        layout.items.startX + index * layout.items.stepX,
-        layout.items.startY + index * layout.items.stepY,
+    weaponOrder.forEach((item, index) => {
+      const col = index % layout.items.columns;
+      const row = Math.floor(index / layout.items.columns);
+      const button = this.createWeaponButton(
+        layout.items.startX + col * layout.items.stepX,
+        layout.items.startY + row * layout.items.stepY,
         layout.items.width,
         layout.items.height,
         item,
         () => this.selectItem(item),
         layout.items.fontSize
       );
-      this.itemButtons.set(item, button);
+      this.weaponButtons.set(item, button);
     });
 
     this.muteButton = this.createButton(
@@ -829,6 +1095,48 @@ class TankBattleScene extends Phaser.Scene {
     this.fireButton.container.on("pointerdown", (pointer: Phaser.Input.Pointer) => this.startCharge(pointer.id));
   }
 
+  private createFuseSelector(): void {
+    const { centerX, y } = this.layout.fuse;
+    const panelWidth = 394;
+    const panelHeight = 36;
+    const bg = this.add
+      .rectangle(0, 0, panelWidth, panelHeight, 0x071226, 0.92)
+      .setStrokeStyle(2, 0xfbbf24, 0.95);
+    const caption = this.add
+      .text(-panelWidth / 2 + 14, 0, "수류탄 폭발 시간 (키 1~5)", {
+        fontFamily: "Inter, Pretendard, system-ui, sans-serif",
+        fontSize: "12px",
+        fontStyle: "bold",
+        color: "#fde68a"
+      })
+      .setOrigin(0, 0.5);
+
+    const children: Phaser.GameObjects.GameObject[] = [bg, caption];
+    for (let sec = GRENADE_FUSE_MIN; sec <= GRENADE_FUSE_MAX; sec += 1) {
+      const bx = 20 + (sec - 1) * 42;
+      const btnBg = this.add.rectangle(bx, 0, 36, 26, 0x1e293b, 1).setStrokeStyle(1.5, 0x64748b, 0.9);
+      const btnLabel = this.add
+        .text(bx, 0, `${sec}초`, {
+          fontFamily: "Inter, Pretendard, system-ui, sans-serif",
+          fontSize: "12px",
+          fontStyle: "bold",
+          color: "#f8fafc"
+        })
+        .setOrigin(0.5);
+      const hitArea = this.add.container(bx, 0).setSize(36, 26).setInteractive({ useHandCursor: true });
+      hitArea.on("pointerdown", (_p: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
+        void this.audio.unlock();
+        event.stopPropagation();
+        if (!this.canAim()) return;
+        this.setGrenadeFuse(sec);
+      });
+      children.push(btnBg, btnLabel, hitArea);
+      this.fuseButtons.set(sec, { container: hitArea, background: btnBg, label: btnLabel });
+    }
+
+    this.fuseContainer = this.add.container(centerX, y, children).setDepth(15).setVisible(false);
+  }
+
   private drawControlsBackground(): void {
     const graphics = this.hudGraphics;
     if (!graphics) return;
@@ -837,15 +1145,15 @@ class TankBattleScene extends Phaser.Scene {
     // Sleek dark glass HUD pills over the twilight battlefield sky
     const centerX = this.layout.hudCenterX;
     graphics
-      .fillStyle(0x071226, 0.72)
-      .fillRoundedRect(centerX - 134, 6, 268, 78, 14)
-      .lineStyle(1.5, 0x7dd3fc, 0.45)
-      .strokeRoundedRect(centerX - 134, 6, 268, 78, 14)
-      .fillStyle(0x071226, 0.68)
+      .fillStyle(0x071226, 0.76)
+      .fillRoundedRect(centerX - 138, 6, 276, 90, 14)
+      .lineStyle(1.5, 0x7dd3fc, 0.48)
+      .strokeRoundedRect(centerX - 138, 6, 276, 90, 14)
+      .fillStyle(0x071226, 0.7)
       .fillRoundedRect(14, 10, 232, 38, 11)
       .lineStyle(1.5, 0x49b6ff, 0.55)
       .strokeRoundedRect(14, 10, 232, 38, 11)
-      .fillStyle(0x071226, 0.68)
+      .fillStyle(0x071226, 0.7)
       .fillRoundedRect(this.layout.battleWidth - 246, 10, 232, 38, 11)
       .lineStyle(1.5, 0xff6b5f, 0.55)
       .strokeRoundedRect(this.layout.battleWidth - 246, 10, 232, 38, 11);
@@ -859,13 +1167,13 @@ class TankBattleScene extends Phaser.Scene {
         .lineBetween(this.layout.battleWidth + 1, 0, this.layout.battleWidth + 1, this.layout.height)
         .lineBetween(0, this.layout.battleHeight + 1, this.layout.battleWidth, this.layout.battleHeight + 1)
         .fillStyle(0x073e78, 0.96)
-        .fillRoundedRect(1020, 34, 460, 186, 18)
+        .fillRoundedRect(1020, 28, 460, 178, 18)
         .lineStyle(3, 0x22d3ee, 1)
-        .strokeRoundedRect(1020, 34, 460, 186, 18)
+        .strokeRoundedRect(1020, 28, 460, 178, 18)
         .fillStyle(0x0b2039, 1)
-        .fillRoundedRect(1020, 234, 460, 168, 18)
+        .fillRoundedRect(1020, 218, 460, 186, 18)
         .lineStyle(2, 0x38bdf8, 0.82)
-        .strokeRoundedRect(1020, 234, 460, 168, 18)
+        .strokeRoundedRect(1020, 218, 460, 186, 18)
         .fillStyle(0x0b2039, 1)
         .fillRoundedRect(1020, 416, 460, 164, 18)
         .lineStyle(2, 0x38bdf8, 0.82)
@@ -883,9 +1191,9 @@ class TankBattleScene extends Phaser.Scene {
       .lineStyle(3, 0x7dd3fc, 0.8)
       .lineBetween(0, this.layout.battleHeight + 1, this.layout.width, this.layout.battleHeight + 1)
       .fillStyle(0x073e78, 0.96)
-      .fillRoundedRect(12, 610, 288, 82, 14)
+      .fillRoundedRect(12, 608, 298, 90, 14)
       .lineStyle(3, 0x22d3ee, 1)
-      .strokeRoundedRect(12, 610, 288, 82, 14)
+      .strokeRoundedRect(12, 608, 298, 90, 14)
       .fillStyle(0x0b2039, 1)
       .fillRoundedRect(18, 708, 656, 82, 14)
       .lineStyle(2, 0x38bdf8, 0.82)
@@ -896,27 +1204,37 @@ class TankBattleScene extends Phaser.Scene {
       .strokeRoundedRect(688, 708, 300, 82, 14);
   }
 
-  private createItemButton(
+  private createWeaponButton(
     x: number,
     y: number,
     width: number,
     height: number,
-    item: Exclude<TankItemSelection, "none">,
+    item: TankItemSelection,
     onPress: () => void,
     fontSize: number
   ): BattleButton {
     const background = this.add.rectangle(0, 0, width, height, 0x203250, 1).setStrokeStyle(2, 0x5475a3, 0.9);
     const isCompact = this.layout.mode === "compact-landscape";
-    const icon = this.add
-      .sprite(isCompact ? 0 : -width / 2 + 28, isCompact ? -22 : 0, TEX_ITEMS, ITEM_ICON_FRAME[item])
-      .setDisplaySize(isCompact ? 62 : 42, isCompact ? 62 : 42);
-    const label = this.add.text(isCompact ? 0 : 18, isCompact ? 34 : 0, itemLabels[item], {
+    const iconY = isCompact ? -14 : -13;
+    const iconSize = isCompact ? 36 : 32;
+    let icon: Phaser.GameObjects.Sprite | Phaser.GameObjects.Image;
+    if (item === "grenade") {
+      icon = this.add.image(0, iconY, TEX_GRENADE).setDisplaySize(iconSize, iconSize);
+    } else if (item === "scatter") {
+      icon = this.add.image(0, iconY, TEX_SCATTER_MISSILE).setDisplaySize(iconSize + 8, iconSize - 2);
+    } else if (item === "none") {
+      icon = this.add.sprite(0, iconY, TEX_WEAPONS, PROJECTILE_FRAME_BY_ITEM.none).setDisplaySize(iconSize + 4, iconSize + 4);
+    } else {
+      icon = this.add.sprite(0, iconY, TEX_ITEMS, ITEM_ICON_FRAME[item]).setDisplaySize(iconSize, iconSize);
+    }
+
+    const label = this.add.text(0, isCompact ? 18 : 19, weaponLabels[item], {
       fontFamily: "Inter, Pretendard, system-ui, sans-serif",
       fontSize: `${fontSize}px`,
       fontStyle: "bold",
       color: "#f8fbff",
       align: "center",
-      lineSpacing: 2
+      lineSpacing: 1
     }).setOrigin(0.5);
 
     const container = this.add.container(x, y, [background, icon, label])
@@ -987,8 +1305,10 @@ class TankBattleScene extends Phaser.Scene {
 
   private renderAll(): void {
     if (!this.sys.isActive()) return;
-    this.drawTerrain(this.getVisualView().terrain);
-    this.updateTanksTick(this.time.now);
+    const view = this.getVisualView();
+    this.drawTerrain(view);
+    this.updateTanksTick(this.time.now, 16);
+    this.updateCratesTick(this.time.now);
     this.renderStatus();
     this.renderPowerAndPreview();
     this.renderItems();
@@ -1000,11 +1320,197 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   private beginShotAnimation(animation: QueuedShotAnimation, startedAt = performance.now()): void {
-    this.shotAnimation = { ...animation, startedAt, lastTrailAt: 0 };
+    this.clearActiveShotVisuals();
+    this.shotAnimation = {
+      ...animation,
+      startedAt,
+      lastTrailAt: 0,
+      nextBounceIdx: 0,
+      lastTickSecond: -1,
+      splitTriggered: false,
+      subSprites: [],
+      subImpacted: (animation.shot.subShots ?? []).map(() => false),
+      grenadeRotation: 0
+    };
     this.tankFireTimes.set(animation.shot.shooterPlayerId, this.time.now);
     this.spawnMuzzleFlash(animation.shot, animation.baseView);
     if (this.soundingShotId !== animation.shot.id) {
-      this.startFlightAudio(animation.shot.id);
+      this.startFlightAudio(animation.shot.id, animation.shot.item);
+    }
+  }
+
+  private clearActiveShotVisuals(): void {
+    this.projectileSprite?.setVisible(false);
+    this.extraProjectileImage?.setVisible(false);
+    this.grenadeCountdownBg?.setVisible(false);
+    this.grenadeCountdownText?.setVisible(false);
+    if (this.shotAnimation) {
+      for (const s of this.shotAnimation.subSprites) s.destroy();
+      this.shotAnimation.subSprites.length = 0;
+    }
+  }
+
+  private beginAirdropAnimation(record: AirdropRecord): void {
+    this.clearAirdropAnimation();
+    const bw = this.layout.battleWidth;
+    const startPos = evaluateAirdropPlane(0, record.direction, bw, record.planeY, this.reducedMotion);
+    const planeSprite = this.add
+      .image(startPos.x, startPos.y, TEX_SUPPLY_PLANE)
+      .setDisplaySize(134, 67)
+      .setFlipX(record.direction < 0)
+      .setDepth(6.8);
+
+    const margin = 150;
+    const totalSpan = bw + margin * 2;
+    const parachutes: ParachuteAnim[] = record.crates.map((crate) => {
+      const distFromStart = record.direction > 0 ? crate.x + margin : (bw + margin) - crate.x;
+      const releaseProgress = clamp(distFromStart / totalSpan, 0.08, 0.92);
+      const chute = this.add
+        .image(crate.x, record.planeY + 18, TEX_CRATE_PARACHUTE)
+        .setDisplaySize(48, 60)
+        .setDepth(6.4)
+        .setVisible(false);
+      return {
+        crate,
+        sprite: chute,
+        releaseProgress,
+        durationMs: 1_850,
+        startX: crate.x,
+        startY: record.planeY + 18,
+        landed: false
+      };
+    });
+
+    this.activeAirdrop = {
+      record,
+      startedAt: performance.now(),
+      planeDurationMs: 2_600,
+      planeSprite,
+      parachutes,
+      lastTrailAt: 0
+    };
+    this.audio.playPlaneFlyby();
+    this.spawnFloatingBanner(bw / 2, 152, "✈ 보급품 투하!", "#67e8f9", "20px");
+  }
+
+  private updateAirdropAnimation(time: number): void {
+    const anim = this.activeAirdrop;
+    if (!anim) return;
+    const now = performance.now();
+    const elapsed = now - anim.startedAt;
+    const planeProgress = clamp(elapsed / anim.planeDurationMs, 0, 1);
+    const pose = evaluateAirdropPlane(
+      planeProgress,
+      anim.record.direction,
+      this.layout.battleWidth,
+      anim.record.planeY,
+      this.reducedMotion
+    );
+    anim.planeSprite.setPosition(pose.x, pose.y).setRotation(pose.rotation).setVisible(planeProgress < 1);
+
+    // Subtle contrail puffs behind the cargo plane
+    if (planeProgress < 1 && !this.reducedMotion && time - anim.lastTrailAt >= 55) {
+      anim.lastTrailAt = time;
+      const puff = this.add
+        .circle(pose.x - anim.record.direction * 46, pose.y + 4, 4, 0xe2e8f0, 0.42)
+        .setDepth(6.6);
+      this.tweens.add({
+        targets: puff,
+        scale: 2.2,
+        alpha: 0,
+        duration: 480,
+        ease: "Sine.Out",
+        onComplete: () => puff.destroy()
+      });
+    }
+
+    let allLanded = true;
+    for (const chute of anim.parachutes) {
+      if (chute.landed) continue;
+      if (chute.startedAt === undefined && planeProgress >= chute.releaseProgress) {
+        chute.startedAt = now;
+        chute.startX = pose.x;
+        chute.startY = pose.y + 16;
+        chute.sprite.setPosition(chute.startX, chute.startY).setVisible(true);
+      }
+      if (chute.startedAt === undefined) {
+        allLanded = false;
+        continue;
+      }
+      const dropProgress = clamp((now - chute.startedAt) / chute.durationMs, 0, 1);
+      const dropPose = evaluateParachuteDrop(
+        dropProgress,
+        chute.startX,
+        chute.startY,
+        chute.crate.x,
+        chute.crate.y - 10,
+        this.reducedMotion
+      );
+      chute.sprite.setPosition(dropPose.x, dropPose.y).setRotation(dropPose.rotation);
+      if (dropProgress >= 1) {
+        chute.landed = true;
+        chute.sprite.setVisible(false);
+        this.spawnLandingDust(chute.crate.x, chute.crate.y + 8);
+      } else {
+        allLanded = false;
+      }
+    }
+
+    if (planeProgress >= 1 && allLanded) {
+      this.clearAirdropAnimation();
+    }
+  }
+
+  private clearAirdropAnimation(): void {
+    const anim = this.activeAirdrop;
+    if (!anim) return;
+    this.activeAirdrop = undefined;
+    anim.planeSprite.destroy();
+    for (const chute of anim.parachutes) chute.sprite.destroy();
+  }
+
+  private updateCratesTick(timeMs: number): void {
+    const view = this.getVisualView();
+    const crates = view.supplyCrates ?? [];
+    const activeIds = new Set<number>();
+    const parachutingIds = new Set<number>(
+      (this.activeAirdrop?.parachutes ?? []).filter((p) => !p.landed).map((p) => p.crate.id)
+    );
+    const tSec = timeMs / 1000;
+
+    for (const crate of crates) {
+      activeIds.add(crate.id);
+      let visual = this.crateVisuals.get(crate.id);
+      if (!visual) {
+        const glow = this.add.circle(0, 0, 20, 0xfde047, 0.18);
+        const sprite = this.add.image(0, 0, TEX_SUPPLY_CRATE).setDisplaySize(30, 30);
+        const tag = this.add
+          .text(0, -24, weaponLabels[crate.item], {
+            fontFamily: "Inter, Pretendard, system-ui, sans-serif",
+            fontSize: "10px",
+            fontStyle: "bold",
+            color: "#fef08a",
+            backgroundColor: "#091224cc",
+            padding: { x: 4, y: 1 }
+          })
+          .setOrigin(0.5);
+        const container = this.add.container(crate.x, crate.y, [glow, sprite, tag]).setDepth(4.8);
+        visual = { container, sprite, tag, glow };
+        this.crateVisuals.set(crate.id, visual);
+      }
+
+      const hiddenWhileDropping = parachutingIds.has(crate.id);
+      const bob = this.reducedMotion ? 0 : Math.sin(tSec * 4.2 + crate.id) * 2.2;
+      visual.container.setPosition(crate.x, crate.y + bob).setVisible(!hiddenWhileDropping);
+      visual.glow.setScale(1 + (this.reducedMotion ? 0 : Math.sin(tSec * 3.5 + crate.id) * 0.14));
+      visual.tag.setText(weaponLabels[crate.item]);
+    }
+
+    for (const [id, visual] of this.crateVisuals) {
+      if (!activeIds.has(id)) {
+        visual.container.destroy();
+        this.crateVisuals.delete(id);
+      }
     }
   }
 
@@ -1042,34 +1548,78 @@ class TankBattleScene extends Phaser.Scene {
     }
   }
 
-  private drawTerrain(terrain: number[]): void {
-    const view = this.getVisualView();
-    if (terrain.length === 0) return;
+  private drawTerrain(view: TankBattlePublicView): void {
+    const columns = resolveTerrainColumns(view.terrain, view.terrainColumns, view.worldHeight);
+    if (columns.length === 0) return;
 
-    const signature = terrain.map((v) => Math.round(v)).join(",");
+    const signature = columns.map((col) => col.map(([t, b]) => `${Math.round(t)}-${Math.round(b)}`).join("|")).join(",");
     if (signature === this.lastTerrainSignature) return;
     this.lastTerrainSignature = signature;
 
-    if (this.initialTerrain.length !== terrain.length) {
-      this.initialTerrain = [...terrain];
+    if (this.initialTerrain.length !== view.terrain.length) {
+      this.initialTerrain = [...view.terrain];
     }
+
+    const width = this.layout.battleWidth;
+    const height = this.layout.battleHeight;
+    const step = view.terrainStep;
 
     if (this.terrainCanvasTexture) {
       const ctx = this.terrainCanvasTexture.getContext();
-      const width = this.layout.battleWidth;
-      const height = this.layout.battleHeight;
       ctx.clearRect(0, 0, width, height);
 
-      // 1. Textured earth & rock strata interior clipped to the live destructible polygon
+      // 1. Dark shadowy backwall inside enclosed underground caverns (between upper & lower spans)
+      ctx.save();
+      for (let i = 0; i < columns.length - 1; i += 1) {
+        const col = columns[i]!;
+        if (col.length < 2) continue;
+        const x = i * step;
+        for (let k = 0; k < col.length - 1; k += 1) {
+          const ceiling = col[k]![1];
+          const floor = col[k + 1]![0];
+          if (floor - ceiling < 4) continue;
+          ctx.fillStyle = "rgba(13, 18, 34, 0.78)";
+          ctx.fillRect(x - 1, ceiling - 2, step + 2, floor - ceiling + 4);
+          // Subtle stratified rock shadow lines inside cave backwall
+          if (i % 3 === 0) {
+            ctx.fillStyle = "rgba(42, 48, 72, 0.25)";
+            ctx.fillRect(x, ceiling + (floor - ceiling) * 0.35, step, 3);
+            ctx.fillRect(x, ceiling + (floor - ceiling) * 0.72, step, 2);
+          }
+        }
+      }
+      ctx.restore();
+
+      // 2. Build smooth multi-span solid clip region across adjacent columns
       ctx.save();
       ctx.beginPath();
-      ctx.moveTo(0, terrain[0] ?? height);
-      for (let i = 0; i < terrain.length; i += 1) {
-        ctx.lineTo(i * view.terrainStep, terrain[i] ?? height);
+      for (let i = 0; i < columns.length - 1; i += 1) {
+        const colA = columns[i]!;
+        const colB = columns[i + 1]!;
+        const x0 = i * step;
+        const x1 = (i + 1) * step;
+
+        for (const [topA, botA] of colA) {
+          // Find overlapping span in right neighbor for smooth diagonal slopes
+          const matchB = colB.find(([topB, botB]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
+          if (matchB) {
+            ctx.moveTo(x0, topA);
+            ctx.lineTo(x1, matchB[0]);
+            ctx.lineTo(x1, matchB[1]);
+            ctx.lineTo(x0, botA);
+            ctx.closePath();
+          } else {
+            ctx.rect(x0, topA, step * 0.65, botA - topA);
+          }
+        }
+        // Also draw left half of any span starting fresh at colB
+        for (const [topB, botB] of colB) {
+          const matchA = colA.find(([topA, botA]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
+          if (!matchA) {
+            ctx.rect(x1 - step * 0.65, topB, step * 0.65, botB - topB);
+          }
+        }
       }
-      ctx.lineTo(width, height);
-      ctx.lineTo(0, height);
-      ctx.closePath();
       ctx.clip();
 
       const tileSource = this.textures.exists(TEX_TERRAIN_TILE)
@@ -1086,81 +1636,114 @@ class TankBattleScene extends Phaser.Scene {
         ctx.fillRect(0, 0, width, height);
       }
 
-      // Atmospheric depth shadow gradient toward bottom of earth cut
-      const depthGrad = ctx.createLinearGradient(0, height * 0.48, 0, height);
+      // Depth darkening toward lower strata
+      const depthGrad = ctx.createLinearGradient(0, height * 0.36, 0, height);
       depthGrad.addColorStop(0, "rgba(18, 12, 10, 0)");
-      depthGrad.addColorStop(0.7, "rgba(18, 12, 16, 0.24)");
-      depthGrad.addColorStop(1, "rgba(8, 10, 22, 0.56)");
+      depthGrad.addColorStop(0.68, "rgba(18, 12, 18, 0.25)");
+      depthGrad.addColorStop(1, "rgba(8, 10, 22, 0.58)");
       ctx.fillStyle = depthGrad;
       ctx.fillRect(0, 0, width, height);
-
-      // Soft soil-lip underside shadow just below the rim
-      ctx.beginPath();
-      for (let i = 0; i < terrain.length; i += 1) {
-        const x = i * view.terrainStep;
-        const y = (terrain[i] ?? height) + 10;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = "rgba(22, 13, 10, 0.48)";
-      ctx.lineWidth = 10;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.stroke();
       ctx.restore();
 
-      // 2. Per-segment lush grass rim vs. scorched dark crater rim
+      // 3. Draw crisp ink rims on top surfaces, cavern floors, cliff walls, and cave ceilings
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      for (let i = 0; i < terrain.length - 1; i += 1) {
-        const x0 = i * view.terrainStep;
-        const y0 = terrain[i] ?? height;
-        const x1 = (i + 1) * view.terrainStep;
-        const y1 = terrain[i + 1] ?? height;
-        const base0 = this.initialTerrain[i] ?? y0;
-        const base1 = this.initialTerrain[i + 1] ?? y1;
-        const scorched = (y0 - base0 > 4) || (y1 - base1 > 4);
+      for (let i = 0; i < columns.length - 1; i += 1) {
+        const colA = columns[i]!;
+        const colB = columns[i + 1]!;
+        const x0 = i * step;
+        const x1 = (i + 1) * step;
 
-        // Crisp dark ink backing outline
-        ctx.strokeStyle = "#111829";
-        ctx.lineWidth = scorched ? 10 : 12;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0 + 2);
-        ctx.lineTo(x1, y1 + 2);
-        ctx.stroke();
+        for (let spanIdx = 0; spanIdx < colA.length; spanIdx += 1) {
+          const [topA, botA] = colA[spanIdx]!;
+          const matchB = colB.find(([topB, botB]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
+          if (!matchB) {
+            // Steep cliff face vertical outline
+            ctx.strokeStyle = "#111829";
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(x0 + step * 0.65, topA);
+            ctx.lineTo(x0 + step * 0.65, botA);
+            ctx.stroke();
+            continue;
+          }
 
-        // Main rim band (scorched charcoal crater vs lush emerald grass)
-        ctx.strokeStyle = scorched ? "#3d2a25" : "#65a30d";
-        ctx.lineWidth = scorched ? 6 : 8;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0 + 1);
-        ctx.lineTo(x1, y1 + 1);
-        ctx.stroke();
+          const [topB, botB] = matchB;
+          const isTopCrust = spanIdx === 0;
+          const base0 = this.initialTerrain[i] ?? topA;
+          const base1 = this.initialTerrain[i + 1] ?? topB;
+          const scorched = !isTopCrust || topA - base0 > 4 || topB - base1 > 4;
 
-        // Top sunlit highlight edge
-        ctx.strokeStyle = scorched ? "#7c4a32" : "#bef264";
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.moveTo(x0, y0 - 1.5);
-        ctx.lineTo(x1, y1 - 1.5);
-        ctx.stroke();
-
-        // Occasional charming grass tufts on undisturbed terrain
-        if (!scorched && i % 9 === 3) {
-          ctx.fillStyle = "#84cc16";
+          // Top surface ink outline + grass / rock rim
           ctx.strokeStyle = "#111829";
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = scorched ? 8 : 11;
           ctx.beginPath();
-          ctx.moveTo(x0 - 4, y0);
-          ctx.lineTo(x0 - 6, y0 - 7);
-          ctx.lineTo(x0 - 1, y0 - 2);
-          ctx.lineTo(x0 + 2, y0 - 9);
-          ctx.lineTo(x0 + 5, y0);
-          ctx.closePath();
-          ctx.fill();
+          ctx.moveTo(x0, topA + 1.5);
+          ctx.lineTo(x1, topB + 1.5);
           ctx.stroke();
+
+          ctx.strokeStyle = !isTopCrust ? "#64748b" : scorched ? "#3d2a25" : "#65a30d";
+          ctx.lineWidth = !isTopCrust ? 5 : scorched ? 5.5 : 7.5;
+          ctx.beginPath();
+          ctx.moveTo(x0, topA + 0.5);
+          ctx.lineTo(x1, topB + 0.5);
+          ctx.stroke();
+
+          ctx.strokeStyle = !isTopCrust ? "#cbd5e1" : scorched ? "#7c4a32" : "#bef264";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x0, topA - 1.5);
+          ctx.lineTo(x1, topB - 1.5);
+          ctx.stroke();
+
+          // Grass tufts on undisturbed top surface
+          if (isTopCrust && !scorched && i % 9 === 3) {
+            ctx.fillStyle = "#84cc16";
+            ctx.strokeStyle = "#111829";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(x0 - 4, topA);
+            ctx.lineTo(x0 - 6, topA - 7);
+            ctx.lineTo(x0 - 1, topA - 2);
+            ctx.lineTo(x0 + 2, topA - 9);
+            ctx.lineTo(x0 + 5, topA);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+
+          // Underside rocky ceiling lip for overhangs, bridges, and cavern roofs
+          if (botA < height - 3 || botB < height - 3) {
+            ctx.strokeStyle = "#0f172a";
+            ctx.lineWidth = 7;
+            ctx.beginPath();
+            ctx.moveTo(x0, botA);
+            ctx.lineTo(x1, botB);
+            ctx.stroke();
+
+            ctx.strokeStyle = "#57534e";
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(x0, botA - 1.5);
+            ctx.lineTo(x1, botB - 1.5);
+            ctx.stroke();
+          }
         }
+      }
+
+      // 4. Subtle abyss danger glow at the bottom of empty bottomless columns (낭떠러지 표시)
+      for (let i = 0; i < columns.length; i += 1) {
+        const col = columns[i]!;
+        const lastSpan = col[col.length - 1];
+        const openAtBottom = !lastSpan || lastSpan[1] < height - 6;
+        if (!openAtBottom) continue;
+        const x = i * step;
+        const grad = ctx.createLinearGradient(0, height - 36, 0, height);
+        grad.addColorStop(0, "rgba(244, 63, 94, 0)");
+        grad.addColorStop(1, "rgba(244, 63, 94, 0.34)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, height - 36, step + 1, 36);
       }
       ctx.restore();
 
@@ -1173,42 +1756,37 @@ class TankBattleScene extends Phaser.Scene {
     if (!graphics) return;
     graphics.clear();
     graphics.fillStyle(0x5a3e2c, 1);
-    graphics.beginPath();
-    graphics.moveTo(0, terrain[0] ?? view.worldHeight);
-    terrain.forEach((y, index) => graphics.lineTo(index * view.terrainStep, y));
-    graphics.lineTo(view.worldWidth, view.worldHeight);
-    graphics.lineTo(0, view.worldHeight);
-    graphics.closePath();
-    graphics.fillPath();
-    graphics.lineStyle(6, 0x84cc16, 1);
-    graphics.beginPath();
-    terrain.forEach((y, index) => index === 0 ? graphics.moveTo(0, y) : graphics.lineTo(index * view.terrainStep, y));
-    graphics.strokePath();
+    for (let i = 0; i < columns.length; i += 1) {
+      const x = i * step;
+      for (const [topY, botY] of columns[i]!) {
+        graphics.fillRect(x, topY, step + 1, botY - topY);
+      }
+    }
   }
 
-  private ensureTankVisual(playerId: string, seat: number, colorHex: string): TankVisual {
+  private ensureTankVisual(playerId: string, seat: number, colorHex: string, initX: number, initY: number): TankVisual {
     const existing = this.tankVisuals.get(playerId);
     if (existing) return existing;
 
     const colorNum = Phaser.Display.Color.HexStringToColor(colorHex).color;
-    const aura = this.add.circle(0, 0, 38, colorNum, 0).setDepth(3.5);
+    const aura = this.add.circle(initX, initY, 38, colorNum, 0).setDepth(3.5);
     const barrel = this.add
-      .sprite(0, 0, TEX_WEAPONS, BARREL_FRAME_INDEX)
+      .sprite(initX, initY, TEX_WEAPONS, BARREL_FRAME_INDEX)
       .setOrigin(BARREL_PIVOT_ORIGIN_X, 0.5)
       .setScale(BARREL_SPRITE_SCALE)
       .setDepth(4.0);
     const hull = this.add
-      .sprite(0, 0, TEX_TANKS, seat % 2 === 0 ? 0 : 4)
+      .sprite(initX, initY, TEX_TANKS, seat % 2 === 0 ? 0 : 4)
       .setOrigin(0.5, TANK_GROUND_ORIGIN_Y)
       .setScale(TANK_SPRITE_SCALE)
       .setDepth(4.2);
 
-    const visual: TankVisual = { aura, barrel, hull };
+    const visual: TankVisual = { aura, barrel, hull, displayX: initX, displayY: initY };
     this.tankVisuals.set(playerId, visual);
     return visual;
   }
 
-  private updateTanksTick(timeMs: number): void {
+  private updateTanksTick(timeMs: number, deltaMs: number): void {
     const overlay = this.tankOverlayGraphics;
     if (!overlay) return;
     overlay.clear();
@@ -1218,6 +1796,7 @@ class TankBattleScene extends Phaser.Scene {
     const activeIds = new Set<string>();
     const timeSec = timeMs / 1000;
     const chargeRatio = this.chargeStartedAt === undefined ? 0 : clamp((this.power - 10) / 90, 0, 1);
+    const lerpAlpha = this.reducedMotion ? 1 : clamp(deltaMs / 55, 0.18, 0.65);
 
     for (const tank of publicView.players) {
       activeIds.add(tank.playerId);
@@ -1235,10 +1814,14 @@ class TankBattleScene extends Phaser.Scene {
       const hitElapsedMs = hitStarted !== undefined ? timeMs - hitStarted : Number.POSITIVE_INFINITY;
       const hitRemainingMs = Math.max(0, HIT_POSE_MS - hitElapsedMs);
 
+      const moveAt = this.tankMoveTimes.get(tank.playerId);
+      const isMoving = (moveAt !== undefined && timeMs - moveAt < 220) || (isMe && this.currentMoveDirection() !== 0 && this.canAim());
+
       const state = resolveTankAnimState({
         alive,
         isMyTurn: isActiveTurn,
         isCharging,
+        isMoving,
         firingRemainingMs,
         hitRemainingMs
       });
@@ -1255,9 +1838,20 @@ class TankBattleScene extends Phaser.Scene {
         reducedMotion: this.reducedMotion
       });
 
-      const visual = this.ensureTankVisual(tank.playerId, tank.seat, tank.color);
-      const anchorX = tank.x + pose.offsetX * facing;
-      const anchorY = tank.y + 11 + pose.offsetY;
+      const visual = this.ensureTankVisual(tank.playerId, tank.seat, tank.color, tank.x, tank.y);
+      // Smoothly interpolate horizontal/vertical movement & falling drops
+      const distSq = (tank.x - visual.displayX) ** 2 + (tank.y - visual.displayY) ** 2;
+      if (distSq > 260 * 260) {
+        visual.displayX = tank.x;
+        visual.displayY = tank.y;
+      } else {
+        visual.displayX += (tank.x - visual.displayX) * lerpAlpha;
+        visual.displayY += (tank.y - visual.displayY) * (tank.y > visual.displayY + 12 ? clamp(deltaMs / 120, 0.14, 0.45) : lerpAlpha);
+      }
+
+      const offscreenAbyss = visual.displayY > this.layout.battleHeight + 18;
+      const anchorX = visual.displayX + pose.offsetX * facing;
+      const anchorY = visual.displayY + 11 + pose.offsetY;
 
       visual.hull
         .setPosition(anchorX, anchorY)
@@ -1265,13 +1859,12 @@ class TankBattleScene extends Phaser.Scene {
         .setFlipX(facing < 0)
         .setScale(TANK_SPRITE_SCALE * pose.scaleX, TANK_SPRITE_SCALE * pose.scaleY)
         .setRotation(pose.rotation * facing)
-        .setVisible(true);
+        .setVisible(!offscreenAbyss);
 
-      // Rotate and recoil the illustrated cannon barrel cleanly from the turret mantlet socket
       const displayedShot = this.shotAnimation?.shot ?? publicView.lastShot;
-      const barrelAngle = displayedShot?.shooterPlayerId === tank.playerId
+      const barrelAngle = displayedShot?.shooterPlayerId === tank.playerId && this.shotAnimation
         ? displayedShot.angle
-        : isMe ? this.angle : 45;
+        : isMe ? this.angle : (displayedShot?.shooterPlayerId === tank.playerId ? displayedShot.angle : 45);
       const radians = (barrelAngle * Math.PI) / 180;
       const mantletX = anchorX + facing * 13;
       const mantletY = anchorY - 35;
@@ -1280,13 +1873,12 @@ class TankBattleScene extends Phaser.Scene {
 
       visual.barrel
         .setPosition(mantletX + recoilX, mantletY + recoilY)
-        .setVisible(alive)
+        .setVisible(alive && !offscreenAbyss)
         .setFlipY(facing < 0)
         .setRotation(facing > 0 ? -radians : Math.PI + radians)
         .setScale(BARREL_SPRITE_SCALE * (1 - pose.barrelRecoilPx * 0.008), BARREL_SPRITE_SCALE);
 
-      // Glowing charge / active turn aura
-      if (pose.glowIntensity > 0.02 && alive) {
+      if (pose.glowIntensity > 0.02 && alive && !offscreenAbyss) {
         const auraColor = state === "charge" ? 0xfbbf24 : state === "fire" ? 0xfef08a : Phaser.Display.Color.HexStringToColor(tank.color).color;
         visual.aura
           .setPosition(anchorX, anchorY - 24)
@@ -1297,28 +1889,27 @@ class TankBattleScene extends Phaser.Scene {
         visual.aura.setVisible(false);
       }
 
-      // Stylized floating health bar with dark outline & gloss shine
+      if (offscreenAbyss) continue;
+
       const healthWidth = 74;
-      const healthY = tank.y - 72;
+      const healthY = visual.displayY - 72;
       const hpRatio = clamp(tank.health / Math.max(1, tank.maxHealth), 0, 1);
-      overlay.fillStyle(0x0b1220, 0.92).fillRoundedRect(tank.x - healthWidth / 2 - 2, healthY - 2, healthWidth + 4, 13, 5);
-      overlay.lineStyle(1.5, 0x94a3b8, 0.65).strokeRoundedRect(tank.x - healthWidth / 2 - 2, healthY - 2, healthWidth + 4, 13, 5);
+      overlay.fillStyle(0x0b1220, 0.92).fillRoundedRect(visual.displayX - healthWidth / 2 - 2, healthY - 2, healthWidth + 4, 13, 5);
+      overlay.lineStyle(1.5, 0x94a3b8, 0.65).strokeRoundedRect(visual.displayX - healthWidth / 2 - 2, healthY - 2, healthWidth + 4, 13, 5);
       if (hpRatio > 0) {
         const healthColor = tank.health > 55 ? 0x4ade80 : tank.health > 25 ? 0xfbbf24 : 0xfb7185;
-        overlay.fillStyle(healthColor, 1).fillRoundedRect(tank.x - healthWidth / 2, healthY, Math.max(4, healthWidth * hpRatio), 9, 3.5);
-        overlay.fillStyle(0xffffff, 0.32).fillRoundedRect(tank.x - healthWidth / 2 + 1, healthY + 1, Math.max(2, healthWidth * hpRatio - 2), 3, 2);
+        overlay.fillStyle(healthColor, 1).fillRoundedRect(visual.displayX - healthWidth / 2, healthY, Math.max(4, healthWidth * hpRatio), 9, 3.5);
+        overlay.fillStyle(0xffffff, 0.32).fillRoundedRect(visual.displayX - healthWidth / 2 + 1, healthY + 1, Math.max(2, healthWidth * hpRatio - 2), 3, 2);
       }
 
-      // Bouncing active-turn pointer chevron above active player's HP bar
       if (isActiveTurn && alive) {
         const chevronBob = this.reducedMotion ? 0 : Math.sin(timeSec * 6.5) * 3.5;
         const cy = healthY - 12 + chevronBob;
-        overlay.fillStyle(0xfde047, 1).fillTriangle(tank.x, cy + 7, tank.x - 7, cy - 3, tank.x + 7, cy - 3);
-        overlay.lineStyle(1.5, 0x0f172a, 1).strokeTriangle(tank.x, cy + 7, tank.x - 7, cy - 3, tank.x + 7, cy - 3);
+        overlay.fillStyle(0xfde047, 1).fillTriangle(visual.displayX, cy + 7, visual.displayX - 7, cy - 3, visual.displayX + 7, cy - 3);
+        overlay.lineStyle(1.5, 0x0f172a, 1).strokeTriangle(visual.displayX, cy + 7, visual.displayX - 7, cy - 3, visual.displayX + 7, cy - 3);
       }
     }
 
-    // Hide any stale visuals if players changed
     for (const [id, visual] of this.tankVisuals) {
       if (!activeIds.has(id)) {
         visual.hull.setVisible(false);
@@ -1335,6 +1926,7 @@ class TankBattleScene extends Phaser.Scene {
 
     const view = this.getVisualView();
     for (const tank of view.players) {
+      if (tank.y > this.layout.battleHeight) continue;
       const wrecked = tank.health <= 0;
       const damaged = tank.health > 0 && tank.health <= 45;
       if (!wrecked && !damaged) continue;
@@ -1383,14 +1975,63 @@ class TankBattleScene extends Phaser.Scene {
     });
   }
 
+  private spawnLandingDust(x: number, y: number): void {
+    if (this.reducedMotion) return;
+    for (let i = 0; i < 6; i += 1) {
+      const puff = this.add
+        .circle(x + (Math.random() * 18 - 9), y, 3.5 + Math.random() * 2, 0xd6d3d1, 0.58)
+        .setDepth(5.2);
+      this.tweens.add({
+        targets: puff,
+        x: puff.x + (Math.random() * 24 - 12),
+        y: puff.y - 10 - Math.random() * 8,
+        scale: 1.8,
+        alpha: 0,
+        duration: 360,
+        ease: "Sine.Out",
+        onComplete: () => puff.destroy()
+      });
+    }
+  }
+
+  private spawnFloatingBanner(x: number, y: number, label: string, color: string, fontSize = "19px"): void {
+    const text = this.add.text(x, y, label, {
+      fontFamily: "Inter, Pretendard, system-ui, sans-serif",
+      fontSize,
+      fontStyle: "bold",
+      color,
+      stroke: "#091224",
+      strokeThickness: 5
+    }).setOrigin(0.5).setDepth(13.5);
+    this.tweens.add({
+      targets: text,
+      y: text.y - 38,
+      alpha: 0,
+      duration: 1_250,
+      ease: "Cubic.Out",
+      onComplete: () => text.destroy()
+    });
+  }
+
   private renderStatus(): void {
     const client = this.getClient();
     const view = this.getVisualView();
     const myTurn = view.currentPlayerId === client.playerId;
     const estimatedServerTime = client.serverTime + (performance.now() - client.receivedAt);
-    const seconds = view.turnDeadline ? Math.max(0, Math.ceil((view.turnDeadline - estimatedServerTime) / 1000)) : undefined;
+    const remainingMs = view.turnDeadline ? Math.max(0, view.turnDeadline - estimatedServerTime) : undefined;
+    const seconds = remainingMs !== undefined ? Math.max(0, Math.ceil(remainingMs / 1000)) : undefined;
+
     if (this.shotAnimation) {
-      this.statusText?.setText(this.shotAnimation.impactStartedAt !== undefined ? "폭발 충격과 잔해가 가라앉는 중" : "포탄 비행 중");
+      const shot = this.shotAnimation.shot;
+      if (this.shotAnimation.impactStartedAt !== undefined) {
+        this.statusText?.setText("폭발 충격과 지형 붕괴가 가라앉는 중");
+      } else if (shot.item === "grenade") {
+        this.statusText?.setText(`수류탄 투척 중 · ${shot.fuseSeconds ?? GRENADE_FUSE_DEFAULT}초 시한`);
+      } else if (shot.item === "scatter") {
+        this.statusText?.setText(this.shotAnimation.splitTriggered ? "산탄 5발 분리 폭격!" : "산탄 미사일 비행 중");
+      } else {
+        this.statusText?.setText("포탄 비행 중");
+      }
     } else if (view.result) {
       this.statusText?.setText(view.result === "draw" ? "동시 격파 — 무승부" : view.winnerPlayerId === client.playerId ? "승리!" : "패배");
     } else if (view.roomPhase !== "active") {
@@ -1398,26 +2039,53 @@ class TankBattleScene extends Phaser.Scene {
     } else if (view.turnPhase === "resolving") {
       this.statusText?.setText("포탄 비행 중 · 충돌 결과 계산 완료");
     } else if (myTurn) {
-      this.statusText?.setText(`내 턴 · 발사 버튼을 누르고 떼세요${seconds === undefined ? "" : ` · ${seconds}초`}`);
+      this.statusText?.setText(`내 턴 · ←→ 이동 · 발사 버튼 길게 누르기${seconds === undefined ? "" : ` · ${seconds}초`}`);
     } else {
       const opponent = view.players.find((player) => player.playerId === view.currentPlayerId);
-      this.statusText?.setText(`${opponent?.displayName ?? "상대"}의 조준을 기다리는 중${seconds === undefined ? "" : ` · ${seconds}초`}`);
+      this.statusText?.setText(`${opponent?.displayName ?? "상대"}의 턴${seconds === undefined ? "" : ` · ${seconds}초`}`);
     }
+
     const windArrow = view.wind > 0 ? "→" : view.wind < 0 ? "←" : "·";
     this.windText?.setText(`바람 ${windArrow} ${Math.abs(view.wind).toFixed(1)} / ${MAX_WIND_SPEED}`);
     this.renderWindIndicator(view.wind);
-    this.gravityText?.setText(`중력 ${view.gravity.toFixed(1)} px/s²  ·  턴 ${view.turnNumber}`);
+    this.renderTurnTimerBar(remainingMs, view.turnPhase === "aiming" && view.roomPhase === "active" && !view.result);
+    this.gravityText?.setText(`중력 ${view.gravity.toFixed(1)}  ·  턴 ${view.turnNumber}`);
     view.players.slice(0, 2).forEach((player, index) => {
       this.playerTexts[index]?.setText(`${player.displayName}  HP ${player.health}/${player.maxHealth}`)
         .setColor(player.color);
     });
   }
 
+  private renderTurnTimerBar(remainingMs: number | undefined, active: boolean): void {
+    const g = this.turnTimerGraphics;
+    if (!g) return;
+    g.clear();
+    if (!active || remainingMs === undefined) return;
+
+    const barW = 214;
+    const barH = 7;
+    const x = this.layout.hudCenterX - barW / 2;
+    const y = 84;
+    const ratio = clamp(remainingMs / TURN_MS, 0, 1);
+    const barColor = ratio > 0.35 ? 0x38bdf8 : ratio > 0.16 ? 0xfbbf24 : 0xfb7185;
+    g.fillStyle(0x0f172a, 0.9).fillRoundedRect(x, y, barW, barH, 3.5);
+    if (ratio > 0) {
+      g.fillStyle(barColor, 1).fillRoundedRect(x, y, Math.max(4, barW * ratio), barH, 3.5);
+    }
+  }
+
   private renderPowerAndPreview(): void {
-    this.angleText?.setText(`각도 조절  ${Math.round(this.angle)}°`);
+    this.angleText?.setText(`각도\n${Math.round(this.angle)}°`);
     this.powerText?.setText(`현재\n${Math.round(this.power)}`);
     if (this.fireButton) {
-      this.fireButton.label.setText(this.chargeStartedAt === undefined ? "발사 · 길게 눌러 충전" : `손을 떼서 발사  ${Math.round(this.power)}`);
+      const weaponName = this.selectedItem === "grenade"
+        ? `수류탄(${this.grenadeFuse}초)`
+        : weaponLabels[this.selectedItem];
+      this.fireButton.label.setText(
+        this.chargeStartedAt === undefined
+          ? `${weaponName} 발사`
+          : `손을 떼서 발사  ${Math.round(this.power)}`
+      );
     }
     this.renderPowerGauge();
     this.drawPreview();
@@ -1427,7 +2095,7 @@ class TankBattleScene extends Phaser.Scene {
     const graphics = this.windGraphics;
     if (!graphics) return;
     const centerX = this.layout.hudCenterX;
-    const y = 47;
+    const y = 46;
     const maxLength = 88;
     const normalized = clamp(Math.abs(wind) / MAX_WIND_SPEED, 0, 1);
     const direction = wind < 0 ? -1 : wind > 0 ? 1 : 0;
@@ -1509,22 +2177,41 @@ class TankBattleScene extends Phaser.Scene {
     if (!tank || !this.canAim()) return;
     const facing = tankFacing(tank);
     const radians = (this.angle * Math.PI) / 180;
+    const startX = tank.x + facing * 19;
+    const startY = tank.y - 20;
+
     if (this.selectedItem !== "scope") {
-      graphics.lineStyle(3, 0xfef3c7, 0.58);
+      const lineColor = this.selectedItem === "grenade" ? 0xa3e635 : this.selectedItem === "scatter" ? 0x38bdf8 : 0xfef3c7;
+      graphics.lineStyle(3, lineColor, 0.65);
       graphics.beginPath();
-      graphics.moveTo(tank.x + facing * 19, tank.y - 20);
-      graphics.lineTo(tank.x + facing * Math.cos(radians) * 78, tank.y - 20 - Math.sin(radians) * 78);
+      graphics.moveTo(startX, startY);
+      graphics.lineTo(tank.x + facing * Math.cos(radians) * 78, startY - Math.sin(radians) * 78);
       graphics.strokePath();
+      if (this.selectedItem === "scatter") {
+        // Subtle 5-way fan indicator near muzzle tip
+        for (const degOffset of [-10, -5, 5, 10]) {
+          const r2 = ((this.angle + degOffset) * Math.PI) / 180;
+          graphics.lineStyle(1.5, 0xfb923c, 0.45);
+          graphics.lineBetween(
+            tank.x + facing * Math.cos(r2) * 44,
+            startY - Math.sin(r2) * 44,
+            tank.x + facing * Math.cos(r2) * 66,
+            startY - Math.sin(r2) * 66
+          );
+        }
+      }
       return;
     }
+
     const prediction = simulateTrajectory({
-      start: { x: tank.x + facing * 19, y: tank.y - 20 },
+      start: { x: startX, y: startY },
       facing,
       angle: this.angle,
       power: this.power,
       gravity: view.gravity,
       wind: view.wind,
       terrain: view.terrain,
+      ...(view.terrainColumns ? { terrainColumns: view.terrainColumns } : {}),
       tanks: view.players,
       shooterPlayerId: client.playerId,
       worldWidth: view.worldWidth,
@@ -1543,28 +2230,52 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   private renderItems(): void {
-    const items = this.getClient().privateView.items ?? { megaBlast: 0, warhead: 0, scope: 0 };
-    const separator = this.layout.mode === "compact-landscape" ? "\n×" : "\n×";
-    for (const [item, button] of this.itemButtons) {
-      button.label.setText(`${itemLabels[item]}${separator}${items[item] ?? 0}`);
+    const items = this.getClient().privateView.items ?? { megaBlast: 0, warhead: 0, scope: 0, grenade: 0, scatter: 0 };
+    for (const [item, button] of this.weaponButtons) {
+      if (item === "none") {
+        button.label.setText(`${weaponLabels[item]}\n∞`);
+      } else if (item === "grenade") {
+        button.label.setText(`${weaponLabels[item]} ${this.grenadeFuse}s\n×${items.grenade ?? 0}`);
+      } else {
+        button.label.setText(`${weaponLabels[item]}\n×${items[item] ?? 0}`);
+      }
     }
   }
 
   private refreshButtonStyles(): void {
     const enabled = this.canAim();
-    const items = this.getClient().privateView.items ?? { megaBlast: 0, warhead: 0, scope: 0 };
+    const items = this.getClient().privateView.items ?? { megaBlast: 0, warhead: 0, scope: 0, grenade: 0, scatter: 0 };
+
+    for (const button of this.moveButtons) {
+      button.container.setAlpha(enabled ? 1 : 0.65);
+      button.background.setFillStyle(enabled ? 0x0d9488 : 0x173b5c, 1);
+      button.background.setStrokeStyle(2, enabled ? 0x5eead4 : 0x4d83a6, 1);
+      button.label.setColor(enabled ? "#ffffff" : "#9fc8de");
+    }
     for (const button of this.angleButtons) {
-      button.container.setAlpha(enabled ? 1 : 0.78);
+      button.container.setAlpha(enabled ? 1 : 0.65);
       button.background.setFillStyle(enabled ? 0x075fc7 : 0x173b5c, 1);
       button.background.setStrokeStyle(2, enabled ? 0x67e8f9 : 0x4d83a6, 1);
       button.label.setColor(enabled ? "#ffffff" : "#9fc8de");
     }
-    for (const [item, button] of this.itemButtons) {
-      const available = enabled && (items[item] ?? 0) > 0;
+    for (const [item, button] of this.weaponButtons) {
+      const available = enabled && (item === "none" || (items[item] ?? 0) > 0);
+      const selected = this.selectedItem === item;
       button.container.setAlpha(available ? 1 : 0.38);
-      button.background.setFillStyle(this.selectedItem === item ? 0x0f766e : available ? 0x244b78 : 0x203250, 1);
-      button.background.setStrokeStyle(2, this.selectedItem === item ? 0x67e8f9 : 0x5475a3, 0.9);
+      button.background.setFillStyle(selected ? 0x0f766e : available ? 0x244b78 : 0x203250, 1);
+      button.background.setStrokeStyle(2, selected ? 0xfde047 : 0x5475a3, 0.95);
     }
+
+    // Show grenade 1~5s fuse selector bar when grenade is selected on your turn
+    const showFuse = enabled && this.selectedItem === "grenade";
+    this.fuseContainer?.setVisible(showFuse);
+    for (const [sec, button] of this.fuseButtons) {
+      const isSelected = sec === this.grenadeFuse;
+      button.background.setFillStyle(isSelected ? 0xd97706 : 0x1e293b, 1);
+      button.background.setStrokeStyle(2, isSelected ? 0xfef08a : 0x64748b, 0.95);
+      button.label.setColor(isSelected ? "#ffffff" : "#cbd5e1");
+    }
+
     if (this.muteButton) {
       const muted = this.audio.isMuted();
       this.muteButton.label.setText(this.muteButtonLabel());
@@ -1573,7 +2284,7 @@ class TankBattleScene extends Phaser.Scene {
       this.muteButton.label.setColor(muted ? "#fecdd3" : "#e0f2fe");
     }
     if (this.fireButton) {
-      this.fireButton.container.setAlpha(enabled ? 1 : 0.78);
+      this.fireButton.container.setAlpha(enabled ? 1 : 0.72);
       this.fireButton.background.setFillStyle(
         enabled ? this.chargeStartedAt === undefined ? 0xdc3e24 : 0xf59e0b : 0x5f291f,
         1
@@ -1586,28 +2297,39 @@ class TankBattleScene extends Phaser.Scene {
   private updateShotAnimation(time: number): void {
     const animation = this.shotAnimation;
     if (!animation) return;
+    const shot = animation.shot;
+
+    if (shot.item === "grenade") {
+      this.updateGrenadeShotAnimation(time, animation);
+      return;
+    }
+    if (shot.item === "scatter" && shot.subShots && shot.subShots.length > 0) {
+      this.updateScatterShotAnimation(time, animation);
+      return;
+    }
+
+    // Standard / MegaBlast / Warhead / Scope playback
     const { flightProgress, impactStartedAt, complete } = shotPlaybackFrame(
-      time, animation.startedAt, animation.shot.replayDurationMs, Boolean(animation.shot.impact), animation.impactStartedAt
+      time, animation.startedAt, shot.replayDurationMs, Boolean(shot.impact), animation.impactStartedAt
     );
-    const point = pointAlongPath(animation.shot.trajectory, flightProgress);
+    const point = pointAlongPath(shot.trajectory, flightProgress);
 
     if (point && flightProgress < 1 && this.projectileSprite) {
-      const nextPoint = pointAlongPath(animation.shot.trajectory, Math.min(1, flightProgress + 0.02)) ?? point;
+      const nextPoint = pointAlongPath(shot.trajectory, Math.min(1, flightProgress + 0.02)) ?? point;
       const dx = nextPoint.x - point.x;
       const dy = nextPoint.y - point.y;
       const angleRad = Math.hypot(dx, dy) > 0.01 ? Math.atan2(dy, dx) : 0;
-      const frame = PROJECTILE_FRAME_BY_ITEM[animation.shot.item];
+      const frame = PROJECTILE_FRAME_BY_ITEM[shot.item];
       this.projectileSprite
         .setFrame(frame)
         .setPosition(point.x, point.y)
         .setRotation(angleRad)
-        .setScale(animation.shot.item === "megaBlast" ? 0.56 : 0.48)
+        .setScale(shot.item === "megaBlast" ? 0.56 : 0.48)
         .setVisible(true);
 
-      // Continuous smoke-puff + glowing spark trail behind flying shell
       if (time - animation.lastTrailAt >= (this.reducedMotion ? 75 : 28)) {
         animation.lastTrailAt = time;
-        this.spawnProjectileTrail(point.x, point.y, animation.shot.item);
+        this.spawnProjectileTrail(point.x, point.y, shot.item);
       }
     } else {
       this.projectileSprite?.setVisible(false);
@@ -1616,27 +2338,255 @@ class TankBattleScene extends Phaser.Scene {
     if (impactStartedAt !== undefined && animation.impactStartedAt === undefined) {
       animation.impactStartedAt = impactStartedAt;
       this.audio.stopFlight();
-      if (animation.shot.impact) {
-        this.playExplosion(animation.shot);
+      if (shot.impact) {
+        this.playExplosionAt(shot.impact.x, shot.impact.y, shot.explosionRadius, Boolean(shot.directHitPlayerId), shot.directHitPlayerId);
       }
       this.renderStatus();
     }
 
     if (complete) {
-      this.shotAnimation = undefined;
-      this.projectileSprite?.setVisible(false);
-      this.stopFlightAudio();
+      this.completeShotAnimation(time, animation);
+    }
+  }
 
-      const latestClient = this.getClient();
-      const latestShot = latestClient.publicView.lastShot;
-      if (latestShot?.id === animation.shot.id && latestShot.resolved && latestShot.damage.length > 0 && !this.shownDamageShotIds.has(latestShot.id)) {
-        this.presentShotDamage(latestShot, latestClient.publicView);
+  private updateGrenadeShotAnimation(time: number, animation: ShotAnimation): void {
+    const shot = animation.shot;
+    const fuseMs = Math.max(400, shot.fuseDurationMs ?? (shot.fuseSeconds ?? GRENADE_FUSE_DEFAULT) * 1000);
+    const elapsedMs = Math.max(0, time - animation.startedAt);
+    const finishedFlight = elapsedMs >= fuseMs;
+
+    if (!finishedFlight && this.extraProjectileImage) {
+      const pt = pointAtTimeMs(shot.trajectory, elapsedMs);
+      if (pt) {
+        const prevPt = pointAtTimeMs(shot.trajectory, Math.max(0, elapsedMs - 32)) ?? pt;
+        const speed = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
+        const spinDir = pt.x >= prevPt.x ? 1 : -1;
+        if (!this.reducedMotion) {
+          animation.grenadeRotation += spinDir * clamp(speed * 0.045, 0, 0.28);
+        }
+        this.extraProjectileImage
+          .setTexture(TEX_GRENADE)
+          .setPosition(pt.x, pt.y)
+          .setRotation(animation.grenadeRotation)
+          .setScale(0.27)
+          .setVisible(true);
+
+        // Live countdown badge displayed right above the flying/bouncing grenade!
+        const remainingSec = grenadeCountdownSeconds(elapsedMs, fuseMs);
+        const urgent = remainingSec <= 1;
+        const badgeColor = urgent ? "#fb7185" : remainingSec <= 2 ? "#fb923c" : "#fde047";
+        const badgeStroke = urgent ? 0xfb7185 : remainingSec <= 2 ? 0xfb923c : 0xfde047;
+        const pulse = urgent ? 1.12 + 0.14 * Math.sin(time * 0.025) : 1.0;
+
+        this.grenadeCountdownBg
+          ?.setPosition(pt.x, pt.y - 25)
+          .setStrokeStyle(2.5, badgeStroke, 1)
+          .setScale(pulse)
+          .setVisible(true);
+        this.grenadeCountdownText
+          ?.setText(String(remainingSec))
+          .setColor(badgeColor)
+          .setPosition(pt.x, pt.y - 25)
+          .setScale(pulse)
+          .setVisible(true);
+
+        // Play countdown tick SFX at each second boundary
+        if (remainingSec !== animation.lastTickSecond && remainingSec > 0) {
+          animation.lastTickSecond = remainingSec;
+          this.audio.playGrenadeTick(urgent);
+        }
+
+        // Play metallic bounce SFX & spark glint at each recorded bounce timestamp!
+        const bounces = shot.bounces ?? [];
+        while (animation.nextBounceIdx < bounces.length && elapsedMs >= bounces[animation.nextBounceIdx]!.tMs) {
+          const bounce = bounces[animation.nextBounceIdx]!;
+          animation.nextBounceIdx += 1;
+          this.audio.playGrenadeBounce(clamp(bounce.speed / 120, 0.35, 1));
+          this.spawnMetallicBounceSpark(bounce.x, bounce.y);
+        }
+
+        // Subtle sizzling fuse spark trail
+        if (time - animation.lastTrailAt >= (this.reducedMotion ? 90 : 48)) {
+          animation.lastTrailAt = time;
+          const spark = this.add.circle(pt.x + (Math.random() * 4 - 2), pt.y - 8, 2.2, urgent ? 0xfb7185 : 0xfef08a, 0.9).setDepth(7.4);
+          this.tweens.add({
+            targets: spark,
+            y: spark.y - 10,
+            alpha: 0,
+            scale: 0.2,
+            duration: 210,
+            onComplete: () => spark.destroy()
+          });
+        }
       }
+    } else {
+      this.extraProjectileImage?.setVisible(false);
+      this.grenadeCountdownBg?.setVisible(false);
+      this.grenadeCountdownText?.setVisible(false);
+    }
 
-      const nextAnimation = this.shotAnimationQueue.shift();
-      if (nextAnimation) this.beginShotAnimation(nextAnimation, time);
-      this.renderAll();
-      this.finishPresentationIfIdle();
+    if (finishedFlight && animation.impactStartedAt === undefined) {
+      animation.impactStartedAt = time;
+      this.audio.stopFlight();
+      if (shot.impact) {
+        this.playExplosionAt(shot.impact.x, shot.impact.y, shot.explosionRadius, false);
+      }
+      this.renderStatus();
+    }
+
+    const impactDur = shot.impact ? IMPACT_EFFECT_MS : 180;
+    if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= impactDur) {
+      this.completeShotAnimation(time, animation);
+    }
+  }
+
+  private updateScatterShotAnimation(time: number, animation: ShotAnimation): void {
+    const shot = animation.shot;
+    const subShots = shot.subShots ?? [];
+    const splitAtMs = shot.splitAtMs ?? 650;
+    // Scale simulation time cleanly to fit replayDurationMs - IMPACT_EFFECT_MS
+    let simEndMs = splitAtMs + 500;
+    for (const sub of subShots) {
+      const lastPt = sub.trajectory[sub.trajectory.length - 1];
+      if (lastPt?.tMs && lastPt.tMs > simEndMs) simEndMs = lastPt.tMs;
+    }
+    const flightBudgetMs = Math.max(900, shot.replayDurationMs - IMPACT_EFFECT_MS);
+    const timeScale = simEndMs / flightBudgetMs;
+    const simTimeMs = Math.max(0, (time - animation.startedAt) * timeScale);
+
+    if (simTimeMs < splitAtMs && this.extraProjectileImage) {
+      const pt = pointAtTimeMs(shot.trajectory, simTimeMs);
+      const nextPt = pointAtTimeMs(shot.trajectory, simTimeMs + 32) ?? pt;
+      if (pt) {
+        const angleRad = nextPt && Math.hypot(nextPt.x - pt.x, nextPt.y - pt.y) > 0.01
+          ? Math.atan2(nextPt.y - pt.y, nextPt.x - pt.x)
+          : 0;
+        this.extraProjectileImage
+          .setTexture(TEX_SCATTER_MISSILE)
+          .setPosition(pt.x, pt.y)
+          .setRotation(angleRad)
+          .setScale(0.46)
+          .setVisible(true);
+        if (time - animation.lastTrailAt >= (this.reducedMotion ? 75 : 30)) {
+          animation.lastTrailAt = time;
+          this.spawnProjectileTrail(pt.x, pt.y, "scatter");
+        }
+      }
+      return;
+    }
+
+    // Trigger mid-air split into 5 mini-missiles!
+    if (!animation.splitTriggered) {
+      animation.splitTriggered = true;
+      this.extraProjectileImage?.setVisible(false);
+      this.audio.playScatterSplit();
+      if (shot.splitPoint) {
+        const ring = this.add
+          .circle(shot.splitPoint.x, shot.splitPoint.y, 10, 0x38bdf8, 0.16)
+          .setStrokeStyle(3.5, 0x67e8f9, 0.95)
+          .setDepth(8.3);
+        this.tweens.add({
+          targets: ring,
+          scale: 3.2,
+          alpha: 0,
+          duration: 320,
+          ease: "Quad.Out",
+          onComplete: () => ring.destroy()
+        });
+      }
+      animation.subSprites = subShots.map((sub) => {
+        const start = sub.trajectory[0] ?? shot.splitPoint ?? { x: 0, y: 0 };
+        return this.add
+          .image(start.x, start.y, TEX_SCATTER_SUBMISSILE)
+          .setPosition(start.x, start.y)
+          .setScale(0.32)
+          .setDepth(7.3);
+      });
+      this.renderStatus();
+    }
+
+    let allDone = true;
+    const emitTrail = time - animation.lastTrailAt >= (this.reducedMotion ? 90 : 38);
+    if (emitTrail) animation.lastTrailAt = time;
+
+    for (let idx = 0; idx < subShots.length; idx += 1) {
+      const sub = subShots[idx]!;
+      const sprite = animation.subSprites[idx];
+      if (animation.subImpacted[idx]) continue;
+
+      const subEndMs = sub.trajectory[sub.trajectory.length - 1]?.tMs ?? simEndMs;
+      if (simTimeMs >= subEndMs) {
+        animation.subImpacted[idx] = true;
+        sprite?.setVisible(false);
+        if (sub.impact) {
+          this.playExplosionAt(sub.impact.x, sub.impact.y, sub.explosionRadius, Boolean(sub.directHitPlayerId), sub.directHitPlayerId, true);
+        }
+      } else {
+        allDone = false;
+        const pt = pointAtTimeMs(sub.trajectory, simTimeMs);
+        const nextPt = pointAtTimeMs(sub.trajectory, simTimeMs + 30) ?? pt;
+        if (pt && sprite) {
+          const angleRad = nextPt && Math.hypot(nextPt.x - pt.x, nextPt.y - pt.y) > 0.01
+            ? Math.atan2(nextPt.y - pt.y, nextPt.x - pt.x)
+            : 0;
+          sprite.setPosition(pt.x, pt.y).setRotation(angleRad).setVisible(true);
+          if (emitTrail) {
+            const smoke = this.add.circle(pt.x, pt.y, 2.5, 0xfdba74, 0.55).setDepth(6.2);
+            this.tweens.add({
+              targets: smoke,
+              scale: 1.7,
+              alpha: 0,
+              duration: 240,
+              onComplete: () => smoke.destroy()
+            });
+          }
+        }
+      }
+    }
+
+    if (allDone && animation.impactStartedAt === undefined) {
+      animation.impactStartedAt = time;
+      this.audio.stopFlight();
+      this.renderStatus();
+    }
+    if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= IMPACT_EFFECT_MS) {
+      this.completeShotAnimation(time, animation);
+    }
+  }
+
+  private completeShotAnimation(time: number, animation: ShotAnimation): void {
+    this.clearActiveShotVisuals();
+    this.shotAnimation = undefined;
+    this.stopFlightAudio();
+
+    const latestClient = this.getClient();
+    const latestShot = latestClient.publicView.lastShot;
+    if (latestShot?.id === animation.shot.id && latestShot.resolved && latestShot.damage.length > 0 && !this.shownDamageShotIds.has(latestShot.id)) {
+      this.presentShotDamage(latestShot, latestClient.publicView);
+    }
+
+    const nextAnimation = this.shotAnimationQueue.shift();
+    if (nextAnimation) this.beginShotAnimation(nextAnimation, time);
+    this.renderAll();
+    this.finishPresentationIfIdle();
+  }
+
+  private spawnMetallicBounceSpark(x: number, y: number): void {
+    if (this.reducedMotion) return;
+    for (let i = 0; i < 6; i += 1) {
+      const ang = -Math.PI * (0.15 + Math.random() * 0.7);
+      const dist = 10 + Math.random() * 14;
+      const glint = this.add.circle(x, y, 2.2, 0xfef08a, 0.95).setDepth(8.4);
+      this.tweens.add({
+        targets: glint,
+        x: x + Math.cos(ang) * dist,
+        y: y + Math.sin(ang) * dist,
+        alpha: 0,
+        scale: 0.2,
+        duration: 210,
+        ease: "Quad.Out",
+        onComplete: () => glint.destroy()
+      });
     }
   }
 
@@ -1650,7 +2600,7 @@ class TankBattleScene extends Phaser.Scene {
       ease: "Sine.Out",
       onComplete: () => smoke.destroy()
     });
-    const sparkColor = item === "warhead" ? 0xfb7185 : item === "megaBlast" ? 0xf97316 : 0xfef08a;
+    const sparkColor = item === "warhead" ? 0xfb7185 : item === "megaBlast" ? 0xf97316 : item === "scatter" ? 0x38bdf8 : 0xfef08a;
     const spark = this.add
       .circle(x + (Math.random() * 6 - 3), y + (Math.random() * 6 - 3), 2.5, sparkColor, 0.92)
       .setDepth(6.5);
@@ -1679,19 +2629,22 @@ class TankBattleScene extends Phaser.Scene {
     }
   }
 
-  private playExplosion(shot: LastShot): void {
-    if (!shot.impact) return;
-    if (shot.directHitPlayerId) {
+  private playExplosionAt(
+    x: number,
+    y: number,
+    explosionRadius: number,
+    isDirectHit: boolean,
+    directHitPlayerId?: string,
+    isMini = false
+  ): void {
+    if (isDirectHit) {
       this.audio.playTankExplosion();
-      this.tankHitTimes.set(shot.directHitPlayerId, this.time.now);
+      if (directHitPlayerId) this.tankHitTimes.set(directHitPlayerId, this.time.now);
     } else {
       this.audio.playTerrainExplosion();
     }
 
-    const { x, y } = shot.impact;
-
-    // 8-frame illustrated cartoon explosion sprite
-    const expScale = Math.max(1.05, shot.explosionRadius / 32);
+    const expScale = isMini ? Math.max(0.62, explosionRadius / 34) : Math.max(1.05, explosionRadius / 32);
     const expSprite = this.add
       .sprite(x, y, TEX_EXPLOSION, 0)
       .setScale(expScale)
@@ -1699,44 +2652,43 @@ class TankBattleScene extends Phaser.Scene {
     this.activeExplosions.push({
       sprite: expSprite,
       startedAt: this.time.now,
-      durationMs: EXPLOSION_ANIM_MS
+      durationMs: isMini ? 390 : EXPLOSION_ANIM_MS
     });
 
-    // Crisp shockwave ring pulse
-    const ring = this.add.circle(x, y, Math.max(12, shot.explosionRadius * 0.45), 0xfef08a, 0)
-      .setStrokeStyle(4, 0xfde047, 0.9)
+    const ring = this.add.circle(x, y, Math.max(8, explosionRadius * 0.45), 0xfef08a, 0)
+      .setStrokeStyle(isMini ? 2.5 : 4, 0xfde047, 0.9)
       .setDepth(8.2);
     this.tweens.add({
       targets: ring,
-      scale: 2.1,
+      scale: 2.0,
       alpha: 0,
-      duration: 420,
+      duration: isMini ? 280 : 420,
       ease: "Quad.Out",
       onComplete: () => ring.destroy()
     });
 
     const sparks = this.add.particles(x, y, "tank-battle-spark", {
-      speed: { min: 110, max: 320 },
+      speed: { min: isMini ? 70 : 110, max: isMini ? 180 : 320 },
       angle: { min: 190, max: 350 },
-      lifespan: { min: 300, max: 640 },
+      lifespan: { min: 220, max: isMini ? 420 : 640 },
       gravityY: 260,
-      scale: { start: 1.25, end: 0 },
+      scale: { start: isMini ? 0.85 : 1.25, end: 0 },
       quantity: 0,
       emitting: false
     }).setDepth(9);
-    sparks.explode(this.reducedMotion ? 12 : 34);
+    sparks.explode(this.reducedMotion ? 6 : isMini ? 14 : 34);
 
     const debris = this.add.particles(x, y, "tank-battle-debris", {
-      speedX: { min: -195, max: 195 },
-      speedY: { min: -310, max: -80 },
-      lifespan: { min: 520, max: 880 },
+      speedX: { min: isMini ? -110 : -195, max: isMini ? 110 : 195 },
+      speedY: { min: isMini ? -190 : -310, max: -60 },
+      lifespan: { min: 380, max: isMini ? 600 : 880 },
       gravityY: 390,
       rotate: { min: 0, max: 360 },
-      scale: { min: 0.65, max: 1.5 },
+      scale: { min: 0.55, max: isMini ? 1.0 : 1.5 },
       quantity: 0,
       emitting: false
     }).setDepth(8);
-    debris.explode(this.reducedMotion ? 8 : 26);
+    debris.explode(this.reducedMotion ? 4 : isMini ? 10 : 26);
 
     this.time.delayedCall(IMPACT_EFFECT_MS - 50, () => {
       sparks.destroy();
@@ -1744,29 +2696,36 @@ class TankBattleScene extends Phaser.Scene {
     });
 
     if (!this.reducedMotion) {
-      this.cameras.main.shake(330, 0.007 + shot.explosionRadius / 25_000);
-    }
-
-    if (shot.resolved && shot.damage.length > 0 && !this.shownDamageShotIds.has(shot.id)) {
-      this.presentShotDamage(shot, this.getClient().publicView);
+      this.cameras.main.shake(isMini ? 170 : 330, isMini ? 0.004 : 0.007 + explosionRadius / 25_000);
     }
   }
 
   private presentShotDamage(shot: LastShot, view: TankBattlePublicView): void {
     this.shownDamageShotIds.add(shot.id);
     for (const entry of shot.damage) {
-      if (entry.totalDamage <= 0) continue;
+      if (entry.totalDamage <= 0 && !entry.fellIntoAbyss) continue;
       this.tankHitTimes.set(entry.playerId, this.time.now);
       const target = view.players.find((p) => p.playerId === entry.playerId);
       if (!target) continue;
 
+      if (entry.fellIntoAbyss || entry.fallDamage > 0) {
+        this.audio.playTankFall();
+      }
+
       const isDirect = entry.directHitDamage > 0;
-      const label = isDirect ? `직격! -${entry.totalDamage}` : `-${entry.totalDamage}`;
-      const text = this.add.text(target.x, target.y - 82, label, {
+      const label = entry.fellIntoAbyss
+        ? "낭떠러지 낙사!"
+        : entry.fallDamage > 0 && entry.directHitDamage === 0 && entry.blastDamage === 0
+          ? `추락 -${entry.fallDamage}`
+          : isDirect
+            ? `직격! -${entry.totalDamage}`
+            : `-${entry.totalDamage}`;
+      const labelY = Math.min(this.layout.battleHeight - 44, Math.max(40, target.y - 82));
+      const text = this.add.text(target.x, labelY, label, {
         fontFamily: "Inter, Pretendard, system-ui, sans-serif",
-        fontSize: isDirect ? "22px" : "18px",
+        fontSize: isDirect || entry.fellIntoAbyss ? "22px" : "18px",
         fontStyle: "bold",
-        color: isDirect ? "#fde047" : "#fb7185",
+        color: entry.fellIntoAbyss ? "#fb7185" : isDirect ? "#fde047" : "#fb7185",
         stroke: "#091224",
         strokeThickness: 5
       }).setOrigin(0.5).setDepth(13);
@@ -1824,6 +2783,61 @@ class TankBattleScene extends Phaser.Scene {
     this.renderPowerAndPreview();
   }
 
+  private setGrenadeFuse(seconds: number): void {
+    const next = Math.round(clamp(seconds, GRENADE_FUSE_MIN, GRENADE_FUSE_MAX));
+    this.grenadeFuse = next;
+    this.audio.playItemSelect();
+    this.renderItems();
+    this.renderPowerAndPreview();
+    this.refreshButtonStyles();
+  }
+
+  private currentMoveDirection(): -1 | 0 | 1 {
+    let dir = this.heldMoveButtonDir;
+    for (const code of this.heldMoveKeys) dir += moveDirectionForKey(code);
+    return clamp(dir, -1, 1) as -1 | 0 | 1;
+  }
+
+  private updateHeldMove(time: number): void {
+    const dir = this.currentMoveDirection();
+    if (dir === 0) return;
+    if (!this.canAim() || this.chargeStartedAt !== undefined) {
+      return;
+    }
+
+    const client = this.getClient();
+    const myTank = client.publicView.players.find((p) => p.playerId === client.playerId);
+
+    // Emit gentle tread dust & engine sound while driving
+    if (myTank && !this.reducedMotion && time - this.lastMoveDustAt >= 130) {
+      this.lastMoveDustAt = time;
+      const dust = this.add.circle(myTank.x - dir * 18, myTank.y + 8, 3.5, 0xa8a29e, 0.5).setDepth(3.8);
+      this.tweens.add({
+        targets: dust,
+        x: dust.x - dir * 12,
+        y: dust.y - 8,
+        scale: 1.8,
+        alpha: 0,
+        duration: 280,
+        onComplete: () => dust.destroy()
+      });
+    }
+    if (time >= this.nextMoveAudioAt) {
+      this.nextMoveAudioAt = time + 260;
+      this.audio.playTankMove();
+    }
+
+    if (this.awaitingSnapshot || time < this.nextMoveSendAt) return;
+    this.nextMoveSendAt = time + MOVE_SEND_INTERVAL_MS;
+    this.awaitingSnapshot = true;
+    this.awaitingKind = "move";
+    this.tankMoveTimes.set(client.playerId, this.time.now);
+    client.sendAction({
+      type: "move",
+      payload: { dx: dir * MOVE_STEP_PX }
+    });
+  }
+
   private updateHeldAngle(time: number, delta: number): void {
     if (this.heldAngleKeys.size === 0) return;
     if (!this.canAim()) {
@@ -1849,8 +2863,30 @@ class TankBattleScene extends Phaser.Scene {
 
   private handleKeyDown(event: KeyboardEvent): void {
     void this.audio.unlock();
-    const direction = angleDirectionForKey(event.code);
-    if (direction === 0) return;
+
+    // Number keys 1..5 configure grenade fuse duration before firing
+    const fuseNumber = fuseSecondsForKey(event.code);
+    if (fuseNumber !== 0) {
+      if (this.canAim()) {
+        event.preventDefault();
+        this.setGrenadeFuse(fuseNumber);
+      }
+      return;
+    }
+
+    // Cursor ← → keys move the tank during your turn
+    const moveDir = moveDirectionForKey(event.code);
+    if (moveDir !== 0) {
+      if (this.canAim()) event.preventDefault();
+      if (!this.canAim() || this.heldMoveKeys.has(event.code)) return;
+      this.heldMoveKeys.add(event.code);
+      this.nextMoveSendAt = 0;
+      return;
+    }
+
+    // Cursor ↑ ↓ keys adjust firing angle
+    const angleDir = angleDirectionForKey(event.code);
+    if (angleDir === 0) return;
     if (this.canAim()) event.preventDefault();
     if (!this.canAim() || this.heldAngleKeys.has(event.code)) return;
     const previousDirection = this.currentAngleKeyDirection();
@@ -1862,6 +2898,10 @@ class TankBattleScene extends Phaser.Scene {
   }
 
   private handleKeyUp(event: KeyboardEvent): void {
+    if (moveDirectionForKey(event.code) !== 0) {
+      if (this.heldMoveKeys.delete(event.code)) event.preventDefault();
+      return;
+    }
     const direction = angleDirectionForKey(event.code);
     if (direction === 0) return;
     if (this.heldAngleKeys.delete(event.code)) event.preventDefault();
@@ -1882,6 +2922,11 @@ class TankBattleScene extends Phaser.Scene {
     this.heldAngleKeys.clear();
     this.angleHoldStartedAt = undefined;
     this.nextGearCreakAt = 0;
+  }
+
+  private stopMoveInput(): void {
+    this.heldMoveKeys.clear();
+    this.heldMoveButtonDir = 0;
   }
 
   private handleBattlefieldPointerDown(pointer: Phaser.Input.Pointer): void {
@@ -1917,9 +2962,10 @@ class TankBattleScene extends Phaser.Scene {
     this.renderPowerAndPreview();
   }
 
-  private selectItem(item: Exclude<TankItemSelection, "none">): void {
-    if (!this.canAim() || (this.getClient().privateView.items?.[item] ?? 0) <= 0) return;
-    this.selectedItem = this.selectedItem === item ? "none" : item;
+  private selectItem(item: TankItemSelection): void {
+    if (!this.canAim()) return;
+    if (item !== "none" && (this.getClient().privateView.items?.[item] ?? 0) <= 0) return;
+    this.selectedItem = item === "none" ? "none" : this.selectedItem === item ? "none" : item;
     this.audio.playItemSelect();
     this.renderItems();
     this.renderPowerAndPreview();
@@ -1944,14 +2990,24 @@ class TankBattleScene extends Phaser.Scene {
     if (send && this.canAim()) {
       const firedPower = Math.round(this.power * 10) / 10;
       this.lastOwnShotPower = firedPower;
-      this.awaitingSnapshot = true;
-      this.tankFireTimes.set(this.getClient().playerId, this.time.now);
       triggerPlacementFeedback();
-      this.startFlightAudio(this.getClient().publicView.turnNumber);
-      this.getClient().sendAction({
-        type: "fire",
-        payload: { angle: this.angle, power: firedPower, item: this.selectedItem }
-      });
+      const payload: Record<string, unknown> = {
+        angle: this.angle,
+        power: firedPower,
+        item: this.selectedItem
+      };
+      if (this.selectedItem === "grenade") {
+        payload.fuseSeconds = this.grenadeFuse;
+      }
+      if (this.awaitingSnapshot && this.awaitingKind === "move") {
+        this.pendingFireAfterMove = payload;
+      } else {
+        this.awaitingSnapshot = true;
+        this.awaitingKind = "fire";
+        this.tankFireTimes.set(this.getClient().playerId, this.time.now);
+        this.startFlightAudio(this.getClient().publicView.turnNumber, this.selectedItem);
+        this.getClient().sendAction({ type: "fire", payload });
+      }
     }
     this.renderPowerAndPreview();
     this.refreshButtonStyles();
@@ -1964,15 +3020,18 @@ class TankBattleScene extends Phaser.Scene {
   private handleBlur(): void {
     this.cancelCharge();
     this.stopAngleAdjustment();
+    this.stopMoveInput();
     this.activeAimPointerId = undefined;
   }
 
   private handleGameOut(): void {
     this.cancelCharge();
+    this.stopMoveInput();
     this.activeAimPointerId = undefined;
   }
 
   private handleGlobalPointerUp(pointer: Phaser.Input.Pointer): void {
+    this.heldMoveButtonDir = 0;
     if (pointer.id === this.activeAimPointerId) this.activeAimPointerId = undefined;
     if (this.chargingPointerId === undefined || pointer.id === this.chargingPointerId) {
       this.releaseCharge(true);
@@ -1990,14 +3049,16 @@ class TankBattleScene extends Phaser.Scene {
     this.releaseCharge(true);
   }
 
-  private startFlightAudio(shotId: number): void {
+  private startFlightAudio(shotId: number, item: TankItemSelection = "none"): void {
     this.soundingShotId = shotId;
     this.flightSafetyTimer?.remove(false);
-    this.flightSafetyTimer = this.time.delayedCall(5_000, () => this.stopFlightAudio());
+    this.flightSafetyTimer = this.time.delayedCall(7_500, () => this.stopFlightAudio());
     void this.audio.resume().then((ready) => {
       if (!ready || this.soundingShotId !== shotId || this.shotAnimation?.impactStartedAt !== undefined) return;
       this.audio.playLaunch();
-      this.audio.playFlight();
+      if (item !== "grenade") {
+        this.audio.playFlight();
+      }
     });
   }
 
@@ -2016,7 +3077,7 @@ class TankBattleScene extends Phaser.Scene {
       view.turnPhase !== "resolving" &&
       view.currentPlayerId === client.playerId &&
       !view.result &&
-      !this.awaitingSnapshot &&
+      !(this.awaitingSnapshot && this.awaitingKind === "fire") &&
       !this.shotAnimation
     );
   }
@@ -2071,9 +3132,24 @@ function chargedPower(elapsedMs: number): number {
   return clamp(10 + elapsedMs / 15, 10, 100);
 }
 
+function moveDirectionForKey(code: string): -1 | 0 | 1 {
+  if (code === "ArrowRight") return 1;
+  if (code === "ArrowLeft") return -1;
+  return 0;
+}
+
 function angleDirectionForKey(code: string): -1 | 0 | 1 {
-  if (code === "ArrowUp" || code === "ArrowRight") return 1;
-  if (code === "ArrowDown" || code === "ArrowLeft") return -1;
+  if (code === "ArrowUp") return 1;
+  if (code === "ArrowDown") return -1;
+  return 0;
+}
+
+function fuseSecondsForKey(code: string): number {
+  if (code === "Digit1" || code === "Numpad1") return 1;
+  if (code === "Digit2" || code === "Numpad2") return 2;
+  if (code === "Digit3" || code === "Numpad3") return 3;
+  if (code === "Digit4" || code === "Numpad4") return 4;
+  if (code === "Digit5" || code === "Numpad5") return 5;
   return 0;
 }
 
@@ -2081,16 +3157,33 @@ function clonePublicView(view: TankBattlePublicView): TankBattlePublicView {
   return {
     ...view,
     terrain: [...view.terrain],
+    ...(view.terrainColumns ? { terrainColumns: view.terrainColumns.map((col) => col.map(([t, b]) => [t, b] as [number, number])) } : {}),
     players: view.players.map((player) => ({
       ...player,
       itemCounts: { ...player.itemCounts }
     })),
+    ...(view.supplyCrates ? { supplyCrates: view.supplyCrates.map((crate) => ({ ...crate })) } : {}),
+    ...(view.lastAirdrop ? {
+      lastAirdrop: {
+        ...view.lastAirdrop,
+        crates: view.lastAirdrop.crates.map((crate) => ({ ...crate }))
+      }
+    } : {}),
     ...(view.lastShot ? {
       lastShot: {
         ...view.lastShot,
         trajectory: view.lastShot.trajectory.map((point) => ({ ...point })),
         damage: view.lastShot.damage.map((entry) => ({ ...entry })),
-        ...(view.lastShot.impact ? { impact: { ...view.lastShot.impact } } : {})
+        ...(view.lastShot.impact ? { impact: { ...view.lastShot.impact } } : {}),
+        ...(view.lastShot.bounces ? { bounces: view.lastShot.bounces.map((b) => ({ ...b })) } : {}),
+        ...(view.lastShot.splitPoint ? { splitPoint: { ...view.lastShot.splitPoint } } : {}),
+        ...(view.lastShot.subShots ? {
+          subShots: view.lastShot.subShots.map((sub) => ({
+            ...sub,
+            trajectory: sub.trajectory.map((pt) => ({ ...pt })),
+            ...(sub.impact ? { impact: { ...sub.impact } } : {})
+          }))
+        } : {})
       }
     } : {}),
     ...(view.rematchRequests ? { rematchRequests: [...view.rematchRequests] } : {})
@@ -2106,4 +3199,31 @@ function pointAlongPath(path: Array<{ x: number; y: number }>, progress: number)
   const a = path[left]!;
   const b = path[right]!;
   return { x: a.x + (b.x - a.x) * mix, y: a.y + (b.y - a.y) * mix };
+}
+
+function pointAtTimeMs(path: BattlePoint[], tMs: number): BattlePoint | undefined {
+  if (path.length === 0) return undefined;
+  if (path.length === 1) return path[0];
+  const firstT = path[0]!.tMs ?? 0;
+  if (tMs <= firstT) return path[0];
+  const last = path[path.length - 1]!;
+  const lastT = last.tMs ?? 1;
+  if (tMs >= lastT) return last;
+
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const a = path[i]!;
+    const b = path[i + 1]!;
+    const ta = a.tMs ?? 0;
+    const tb = b.tMs ?? ta;
+    if (tMs >= ta && tMs <= tb) {
+      const span = Math.max(1, tb - ta);
+      const mix = clamp((tMs - ta) / span, 0, 1);
+      return {
+        x: a.x + (b.x - a.x) * mix,
+        y: a.y + (b.y - a.y) * mix,
+        tMs
+      };
+    }
+  }
+  return last;
 }

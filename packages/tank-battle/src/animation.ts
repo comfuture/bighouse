@@ -1,14 +1,12 @@
 /**
  * Pure, testable tick-animation specs & pose evaluators for Tank Battle.
- * Modeled on Sunny Meadow's sprite-sheet & deformation architecture so every
- * visual transition (idle rumble, aiming alert, charge squash/glow, cannon recoil,
- * direct-hit impact shake, wrecked smoldering, 8-frame explosion, and wind-driven
- * sky clouds) updates smoothly per frame and can be verified deterministically.
+ * Covers tank poses (idle, aim, move, charge, fire, hit, destroyed), 8-frame explosion,
+ * wind-driven clouds/streaks, grenade fuse countdowns, and cargo plane parachute drops.
  */
 
 import type { TankItemSelection } from "./types";
 
-export type TankAnimState = "idle" | "aim" | "charge" | "fire" | "hit" | "destroyed";
+export type TankAnimState = "idle" | "aim" | "move" | "charge" | "fire" | "hit" | "destroyed";
 
 export type SpriteSheetSpec = {
   frameWidth: number;
@@ -67,10 +65,12 @@ export const PROJECTILE_FRAME_BY_ITEM: Record<TankItemSelection, number> = {
   none: 1,
   scope: 1,
   megaBlast: 2,
-  warhead: 3
+  warhead: 3,
+  grenade: 1,
+  scatter: 3
 };
 
-export const ITEM_ICON_FRAME: Record<Exclude<TankItemSelection, "none">, number> = {
+export const ITEM_ICON_FRAME: Record<"megaBlast" | "warhead" | "scope", number> = {
   megaBlast: 0,
   warhead: 1,
   scope: 2
@@ -138,6 +138,7 @@ export function resolveTankAnimState(params: {
   alive: boolean;
   isMyTurn: boolean;
   isCharging: boolean;
+  isMoving?: boolean;
   firingRemainingMs: number;
   hitRemainingMs: number;
 }): TankAnimState {
@@ -145,17 +146,13 @@ export function resolveTankAnimState(params: {
   if (params.hitRemainingMs > 0) return "hit";
   if (params.firingRemainingMs > 0) return "fire";
   if (params.isCharging) return "charge";
+  if (params.isMoving) return "move";
   if (params.isMyTurn) return "aim";
   return "idle";
 }
 
 /**
  * Evaluates a tank's per-tick visual pose, frame selection, recoil kickback, and charge aura.
- *
- * @param state       Current TankAnimState
- * @param time        Continuous time in seconds (e.g., Phaser `time / 1000`)
- * @param chargeRatio Normalized fire-power charge ratio in `[0, 1]`
- * @param options     Optional seat row, transient elapsed time, and reduced-motion flag
  */
 export function evaluateTankPose(
   state: TankAnimState,
@@ -185,7 +182,6 @@ export function evaluateTankPose(
   }
 
   if (state === "hit") {
-    // Crisp impact shock squash + decaying horizontal shake
     const decay = Math.exp(-elapsed * 7.5);
     const shakeAmp = reduced ? 1.2 : 5.5;
     const shake = Math.sin(t * 68) * shakeAmp * decay;
@@ -205,7 +201,6 @@ export function evaluateTankPose(
   }
 
   if (state === "fire") {
-    // Punchy recoil kickback that snaps back smoothly over ~0.35s
     const recoilDecay = Math.exp(-elapsed * 8.2);
     const kickback = (reduced ? 3.5 : 8.5) * recoilDecay;
     const column: 0 | 1 | 2 | 3 = recoilDecay > 0.28 ? 2 : 1;
@@ -223,7 +218,6 @@ export function evaluateTankPose(
   }
 
   if (state === "charge") {
-    // Rising engine vibration + volume-preserving coiled squash + pulsing golden charge aura
     const jitterFreq = 26 + charge * 22;
     const jitterAmp = reduced ? 0.35 : 0.6 + charge * 1.6;
     const pulse = 0.5 + 0.5 * Math.sin(t * (9 + charge * 8));
@@ -242,8 +236,24 @@ export function evaluateTankPose(
     };
   }
 
+  if (state === "move") {
+    // Rhythmic tread chug and suspension rock while driving across terrain
+    const chug = Math.sin(t * 24);
+    const column: 0 | 1 | 2 | 3 = Math.floor(t * 10) % 2 === 0 ? 1 : 0;
+    return {
+      frameColumn: column,
+      frameIndex: tankSheetFrame(seat, column),
+      offsetX: 0,
+      offsetY: reduced ? 0 : -Math.abs(chug) * 2.2,
+      rotation: reduced ? 0 : chug * 0.045,
+      scaleX: 1 + (reduced ? 0 : chug * 0.025),
+      scaleY: 1 - (reduced ? 0 : chug * 0.022),
+      barrelRecoilPx: 0,
+      glowIntensity: 0.14
+    };
+  }
+
   if (state === "aim") {
-    // Lively active engine-bob while waiting for player's shot
     const rumble = Math.sin(t * 11.5);
     const bobAmp = reduced ? 0.25 : 1.1;
     const column: 0 | 1 | 2 | 3 = Math.floor(t * 4.5) % 2 === 0 ? 1 : 0;
@@ -260,7 +270,6 @@ export function evaluateTankPose(
     };
   }
 
-  // Default: calm idle engine breath
   const breath = Math.sin(t * 4.2);
   const column: 0 | 1 | 2 | 3 = 0;
   return {
@@ -286,7 +295,7 @@ export function shotPlaybackFrame(
   hasImpact: boolean,
   previousImpactStart?: number
 ) {
-  const replayDuration = Math.min(4_500, Math.max(900, replayDurationMs || 1_900));
+  const replayDuration = Math.min(7_500, Math.max(900, replayDurationMs || 1_900));
   const impactDuration = hasImpact ? IMPACT_EFFECT_MS : 0;
   const flightDuration = Math.max(700, replayDuration - impactDuration);
   const flightProgress = clamp01((time - startedAt) / flightDuration);
@@ -296,6 +305,58 @@ export function shotPlaybackFrame(
     impactStartedAt,
     complete: impactStartedAt !== undefined && time - impactStartedAt >= impactDuration
   };
+}
+
+/**
+ * Returns the displayed integer countdown number (`fuseSeconds` down to `1`, or `0` at detonation)
+ * for a grenade flying/bouncing with a configured fuse duration.
+ */
+export function grenadeCountdownSeconds(elapsedMs: number, fuseDurationMs: number): number {
+  const remaining = Math.max(0, fuseDurationMs - Math.max(0, elapsedMs));
+  if (remaining <= 0) return 0;
+  return Math.ceil(remaining / 1000);
+}
+
+/**
+ * Evaluates cargo airplane flyby position and gentle banking bob across the sky.
+ */
+export function evaluateAirdropPlane(
+  progress: number,
+  direction: -1 | 1,
+  worldWidth: number,
+  planeY: number,
+  reducedMotion = false
+): { x: number; y: number; rotation: number } {
+  const p = clamp01(progress);
+  const margin = 150;
+  const startX = direction > 0 ? -margin : worldWidth + margin;
+  const endX = direction > 0 ? worldWidth + margin : -margin;
+  const x = startX + (endX - startX) * p;
+  const bob = reducedMotion ? 0 : Math.sin(p * Math.PI * 5) * 4.5;
+  const rotation = reducedMotion ? 0 : Math.cos(p * Math.PI * 5) * 0.03 * direction;
+  return { x, y: planeY + bob, rotation };
+}
+
+/**
+ * Evaluates a supply crate descending smoothly under a swaying parachute.
+ */
+export function evaluateParachuteDrop(
+  progress: number,
+  startX: number,
+  startY: number,
+  landX: number,
+  landY: number,
+  reducedMotion = false
+): { x: number; y: number; rotation: number } {
+  const p = clamp01(progress);
+  // Ease out softly near landing
+  const easedY = 1 - (1 - p) * (1 - p) * 0.35 - (1 - p) * 0.65;
+  const swayAmp = reducedMotion ? 0 : Math.sin(p * Math.PI) * 14;
+  const sway = Math.sin(p * Math.PI * 4) * swayAmp;
+  const x = startX + (landX - startX) * p + sway;
+  const y = startY + (landY - startY) * easedY;
+  const rotation = reducedMotion ? 0 : Math.cos(p * Math.PI * 4) * 0.14 * Math.sin(p * Math.PI);
+  return { x, y, rotation };
 }
 
 /**
@@ -334,7 +395,6 @@ export function stepCloudDrift(
   const dt = Math.max(0, Math.min(deltaMs, 100)) / 1000;
   const margin = 110;
   const span = worldWidth + margin * 2;
-  // Gentle ambient breeze even when wind is 0 so sky feels alive
   const baseVelocity = wind === 0 ? 4.5 : wind * 5.2;
   const motionScale = reducedMotion ? 0.2 : 1.0;
 
