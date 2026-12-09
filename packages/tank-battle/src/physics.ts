@@ -526,11 +526,9 @@ export function moveTankOnTerrain(input: {
       break;
     }
 
-    // Check headroom above the destination ground so the tank cannot clip into a low cave ceiling
-    const blockedByCeiling =
-      isSolidAt(input.columns, candidateX, supportY - 14, step, worldHeight) ||
-      isSolidAt(input.columns, candidateX, supportY - tankHeadroom, step, worldHeight);
-    if (blockedByCeiling) {
+    // Check full destination headroom interval (supportY - tankHeadroom, supportY) against every
+    // solid span so thin cavern ceilings cannot slip between point samples and trap the tank.
+    if (hasCeilingCollisionAt(input.columns, candidateX, supportY, step, maxClimbStep, tankHeadroom)) {
       break;
     }
 
@@ -1179,6 +1177,29 @@ function hasUnclimbableWallAt(
     // A span overlapping the tank's vertical clearance [footY - headroom, footY] whose top
     // rises above the maximum step-up height blocks horizontal movement.
     if (top < footY && bottom > footY - headroom && footY - top > maxClimbStep) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasCeilingCollisionAt(
+  columns: TerrainColumn[],
+  x: number,
+  supportY: number,
+  step: number,
+  maxClimbStep: number,
+  headroom: number
+): boolean {
+  if (columns.length === 0) return false;
+  const index = Math.round(clamp(x / step, 0, columns.length - 1));
+  const column = columns[index];
+  if (!column || column.length === 0) return false;
+  const ceilingTop = supportY - headroom;
+  for (const [top, bottom] of column) {
+    // Skip the ground/slope span supporting the tank itself.
+    if (top >= supportY - maxClimbStep && bottom >= supportY) continue;
+    if (top < supportY && bottom > ceilingTop) {
       return true;
     }
   }

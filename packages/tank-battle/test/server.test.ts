@@ -723,6 +723,34 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
     expect(afterCavernWall.tanks[0]!.health).toBe(100);
     expect(afterCavernWall.tanks[0]!.x).toBe(200);
     expect(afterCavernWall.tanks[0]!.y).toBe(390);
+
+    // Case 3: thin cavern ceiling [367, 370] above climbable step [390, 600] must block entry
+    // across the full headroom interval [366, 390] so the tank never gets stuck inside the ceiling
+    const thinCeilingCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, (_, i) => {
+      const x = i * TERRAIN_STEP;
+      if (x >= 208) return [[367, 370], [390, WORLD_HEIGHT]];
+      return [[400, WORLD_HEIGHT]];
+    });
+    wallStage.terrainColumns = thinCeilingCols;
+    wallStage.terrain = terrainTopHeights(thinCeilingCols);
+    wallStage.tanks[0] = { ...wallStage.tanks[0]!, x: 200, y: 390, health: 100 };
+    wallState.stageState = wallStage as unknown as Record<string, unknown>;
+
+    const hitThinCeiling = tankBattleDefinition.applyAction(
+      { state: cloneState(wallState), now: 200 },
+      { playerId: "p1", clientActionId: "hit-thin-ceiling", expectedVersion: 2, type: "move", payload: { dx: 20 } }
+    );
+    const afterThinCeiling = tankBattleStage(hitThinCeiling.state.stageState);
+    const stoppedX = afterThinCeiling.tanks[0]!.x;
+    expect(stoppedX).toBeLessThan(208);
+    expect(afterThinCeiling.tanks[0]!.y).toBeGreaterThan(380);
+
+    // And the tank remains free to back out to the left
+    const backOut = tankBattleDefinition.applyAction(
+      { state: cloneState(hitThinCeiling.state), now: 250 },
+      { playerId: "p1", clientActionId: "back-out-ceiling", expectedVersion: 3, type: "move", payload: { dx: -16 } }
+    );
+    expect(tankBattleStage(backOut.state.stageState).tanks[0]!.x).toBeLessThan(stoppedX);
   });
 
   it("drops a tank into an underground cave or abyss when a blast breaks through the crust underneath", () => {
