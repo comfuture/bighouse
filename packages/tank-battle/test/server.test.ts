@@ -920,4 +920,92 @@ describe("tank battle 2D terrain, movement, new weapons, and supply airdrops", (
     expect((stageAtDrop.supplyCrates ?? []).length).toBeGreaterThanOrEqual(1);
     expect(stageAtDrop.lastAirdrop?.turnNumber).toBe(SUPPLY_DROP_INTERVAL_TURNS);
   });
+
+  it("keeps terrain low enough for open sky arcs and tapers both outer terrain ends naturally", () => {
+    for (const seed of [101, 2024, 98765, 55555]) {
+      const cols = generateTerrainColumns(seed);
+      const solidIndices = cols
+        .map((col, idx) => (col.length > 0 ? idx : -1))
+        .filter((idx) => idx >= 0);
+      expect(solidIndices.length).toBeGreaterThan(80);
+
+      // Every surface point stays in the lower half of the battlefield (open sky >= 52% of height)
+      const highestTopY = Math.min(...solidIndices.map((idx) => cols[idx]![0]![0]));
+      expect(highestTopY).toBeGreaterThanOrEqual(WORLD_HEIGHT * 0.52);
+
+      // Left & right outermost solid tips taper smoothly (thin cliff nose overhanging abyss, lower than inland ground)
+      const firstSolidIdx = solidIndices[0]!;
+      const lastSolidIdx = solidIndices[solidIndices.length - 1]!;
+      const leftTip = cols[firstSolidIdx]![0]!;
+      const rightTip = cols[lastSolidIdx]![0]!;
+      expect(leftTip[1]).toBeLessThan(WORLD_HEIGHT);
+      expect(rightTip[1]).toBeLessThan(WORLD_HEIGHT);
+      expect(leftTip[0]).toBeGreaterThan(cols[firstSolidIdx + 5]![0]![0]);
+      expect(rightTip[0]).toBeGreaterThan(cols[lastSolidIdx - 5]![0]![0]);
+    }
+  });
+
+  it("detonates hit supply crates with splash damage to nearby tanks and triggers chain reactions", () => {
+    const state = startedState(100);
+    const stage = tankBattleStage(state.stageState);
+    const flatCols: TerrainColumn[] = Array.from({ length: WORLD_WIDTH / TERRAIN_STEP + 1 }, () => [[480, WORLD_HEIGHT]]);
+    stage.terrainColumns = flatCols;
+    stage.terrain = terrainTopHeights(flatCols);
+    stage.wind = 0;
+    stage.tanks[0] = { ...stage.tanks[0]!, x: 180, y: 470, facing: 1, health: 100 };
+
+    // Find exact landing x of a standard shell, place Crate 1 at impact, Crate 2 within chain range,
+    // and place enemy tank next to Crate 2 (outside the initial shell's blast radius!)
+    const preview = simulateTrajectory({
+      start: { x: 199, y: 450 },
+      facing: 1,
+      angle: 45,
+      power: 28,
+      gravity: stage.gravity,
+      wind: 0,
+      terrain: stage.terrain,
+      terrainColumns: flatCols,
+      tanks: [stage.tanks[0]!],
+      shooterPlayerId: "p1"
+    });
+    if (!preview.impact) throw new Error("test shot must impact");
+    const impactX = preview.impact.x;
+
+    stage.supplyCrates = [
+      { id: 1, x: impactX, y: 468, item: "grenade", spawnedTurn: 1 },
+      { id: 2, x: impactX + 52, y: 468, item: "scatter", spawnedTurn: 1 }
+    ];
+    // Enemy tank is 86px away from initial shell impact (> 44px shell radius), but only 34px from Crate 2!
+    stage.tanks[1] = { ...stage.tanks[1]!, x: impactX + 86, y: 470, facing: -1, health: 100 };
+    state.stageState = stage as unknown as Record<string, unknown>;
+
+    const fired = tankBattleDefinition.applyAction(
+      { state: cloneState(state), now: 300 },
+      action("p1", { angle: 45, power: 28, item: "none" })
+    );
+    const resolving = tankBattleStage(fired.state.stageState);
+    expect(resolving.lastShot?.crateExplosions).toHaveLength(2);
+    expect(resolving.lastShot?.crateExplosions?.map((c) => c.crateId)).toEqual([1, 2]);
+    // Chain reaction crate has larger delayMs than primary crate
+    expect(resolving.lastShot!.crateExplosions![1]!.delayMs).toBeGreaterThan(
+      resolving.lastShot!.crateExplosions![0]!.delayMs
+    );
+
+    const deadline = deadlineOf(resolving);
+    const resolved = tankBattleDefinition.applyTimer!({ state: fired.state, now: deadline }, {
+      id: "crate-chain-resolution",
+      kind: "turn_timeout",
+      runAt: deadline,
+      payload: { reason: "shot_resolution", turnNumber: 1 }
+    });
+    const finalStage = tankBattleStage(resolved.state.stageState);
+    // Both detonated crates are removed
+    expect(finalStage.supplyCrates).toEqual([]);
+    // Enemy tank took splash blast damage from Crate 2's chain explosion
+    const enemy = finalStage.tanks.find((t) => t.playerId === "p2")!;
+    expect(enemy.health).toBeLessThan(100);
+    const enemyDmg = finalStage.lastShot!.damage.find((d) => d.playerId === "p2")!;
+    expect(enemyDmg.blastDamage).toBeGreaterThan(0);
+    expect(resolved.events.map((e) => e.type)).toContain("tankBattle.supplyExploded");
+  });
 });

@@ -12,6 +12,10 @@ export const SUPPLY_DROP_INTERVAL_TURNS = 3;
 export const MAX_ACTIVE_CRATES = 4;
 export const MAX_MOVE_STEP_PX = 36;
 export const FALL_DAMAGE_THRESHOLD_PX = 42;
+export const CRATE_EXPLOSION_RADIUS = 64;
+export const CRATE_MAX_DAMAGE = 38;
+export const CRATE_SPLASH_RADIUS = 112;
+export const CRATE_MAX_PARTICLE_DAMAGE = 12;
 
 /** A vertical solid terrain interval `[topY, bottomY]` where `0 <= topY < bottomY <= WORLD_HEIGHT`. */
 export type TerrainSpan = [number, number];
@@ -41,8 +45,19 @@ export type SubProjectileShot = {
   result: "impact" | "miss";
   impact?: BattlePoint;
   directHitPlayerId?: string;
+  directHitCrateId?: number;
   explosionRadius: number;
   maxDamage: number;
+};
+
+export type CrateExplosion = {
+  crateId: number;
+  x: number;
+  y: number;
+  item: TankItem;
+  explosionRadius: number;
+  maxDamage: number;
+  delayMs: number;
 };
 
 export type TankState = {
@@ -120,6 +135,7 @@ export type LastShot = {
   splitPoint?: BattlePoint;
   splitAtMs?: number;
   subShots?: SubProjectileShot[];
+  crateExplosions?: CrateExplosion[];
 };
 
 export type PendingShotResolution = {

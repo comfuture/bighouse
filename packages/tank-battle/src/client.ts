@@ -133,6 +133,7 @@ type ShotAnimation = {
   nextBounceIdx: number;
   lastTickSecond: number;
   splitTriggered: boolean;
+  crateExplosionsTriggered: boolean;
   subSprites: Phaser.GameObjects.Image[];
   subImpacted: boolean[];
   grenadeRotation: number;
@@ -486,6 +487,7 @@ class TankBattleScene extends Phaser.Scene {
 
   private readonly tankVisuals = new Map<string, TankVisual>();
   private readonly crateVisuals = new Map<number, CrateVisual>();
+  private readonly detonatedCrateVisualIds = new Set<number>();
   private tankOverlayGraphics?: Phaser.GameObjects.Graphics;
   private previewGraphics?: Phaser.GameObjects.Graphics;
   private hudGraphics?: Phaser.GameObjects.Graphics;
@@ -1328,6 +1330,7 @@ class TankBattleScene extends Phaser.Scene {
       nextBounceIdx: 0,
       lastTickSecond: -1,
       splitTriggered: false,
+      crateExplosionsTriggered: false,
       subSprites: [],
       subImpacted: (animation.shot.subShots ?? []).map(() => false),
       grenadeRotation: 0
@@ -1348,6 +1351,7 @@ class TankBattleScene extends Phaser.Scene {
       for (const s of this.shotAnimation.subSprites) s.destroy();
       this.shotAnimation.subSprites.length = 0;
     }
+    this.detonatedCrateVisualIds.clear();
   }
 
   private beginAirdropAnimation(record: AirdropRecord): void {
@@ -1499,7 +1503,7 @@ class TankBattleScene extends Phaser.Scene {
         this.crateVisuals.set(crate.id, visual);
       }
 
-      const hiddenWhileDropping = parachutingIds.has(crate.id);
+      const hiddenWhileDropping = parachutingIds.has(crate.id) || this.detonatedCrateVisualIds.has(crate.id);
       const bob = this.reducedMotion ? 0 : Math.sin(tSec * 4.2 + crate.id) * 2.2;
       visual.container.setPosition(crate.x, crate.y + bob).setVisible(!hiddenWhileDropping);
       visual.glow.setScale(1 + (this.reducedMotion ? 0 : Math.sin(tSec * 3.5 + crate.id) * 0.14));
@@ -1609,14 +1613,23 @@ class TankBattleScene extends Phaser.Scene {
             ctx.lineTo(x0, botA);
             ctx.closePath();
           } else {
-            ctx.rect(x0, topA, step * 0.65, botA - topA);
+            // Smooth rounded rocky nose tapering into the drop-off instead of a blunt vertical slab
+            const midY = (topA + botA) * 0.5;
+            ctx.moveTo(x0, topA);
+            ctx.quadraticCurveTo(x0 + step * 0.82, topA + (botA - topA) * 0.18, x0 + step * 0.85, midY);
+            ctx.quadraticCurveTo(x0 + step * 0.78, botA - (botA - topA) * 0.16, x0, botA);
+            ctx.closePath();
           }
         }
-        // Also draw left half of any span starting fresh at colB
+        // Also draw smooth rounded rocky nose for any span starting fresh on the right side of a gap
         for (const [topB, botB] of colB) {
           const matchA = colA.find(([topA, botA]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
           if (!matchA) {
-            ctx.rect(x1 - step * 0.65, topB, step * 0.65, botB - topB);
+            const midY = (topB + botB) * 0.5;
+            ctx.moveTo(x1, topB);
+            ctx.quadraticCurveTo(x1 - step * 0.82, topB + (botB - topB) * 0.18, x1 - step * 0.85, midY);
+            ctx.quadraticCurveTo(x1 - step * 0.78, botB - (botB - topB) * 0.16, x1, botB);
+            ctx.closePath();
           }
         }
       }
@@ -1659,12 +1672,14 @@ class TankBattleScene extends Phaser.Scene {
           const [topA, botA] = colA[spanIdx]!;
           const matchB = colB.find(([topB, botB]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
           if (!matchB) {
-            // Steep cliff face vertical outline
+            // Smooth curved rocky nose outline at cliff edge
+            const midY = (topA + botA) * 0.5;
             ctx.strokeStyle = "#111829";
             ctx.lineWidth = 5;
             ctx.beginPath();
-            ctx.moveTo(x0 + step * 0.65, topA);
-            ctx.lineTo(x0 + step * 0.65, botA);
+            ctx.moveTo(x0, topA);
+            ctx.quadraticCurveTo(x0 + step * 0.82, topA + (botA - topA) * 0.18, x0 + step * 0.85, midY);
+            ctx.quadraticCurveTo(x0 + step * 0.78, botA - (botA - topA) * 0.16, x0, botA);
             ctx.stroke();
             continue;
           }
@@ -1727,6 +1742,21 @@ class TankBattleScene extends Phaser.Scene {
             ctx.beginPath();
             ctx.moveTo(x0, botA - 1.5);
             ctx.lineTo(x1, botB - 1.5);
+            ctx.stroke();
+          }
+        }
+
+        // Smooth curved rocky nose outline on left-facing cliff edges (where span starts fresh at colB)
+        for (const [topB, botB] of colB) {
+          const matchA = colA.find(([topA, botA]) => Math.min(botA, botB) - Math.max(topA, topB) > -18);
+          if (!matchA) {
+            const midY = (topB + botB) * 0.5;
+            ctx.strokeStyle = "#111829";
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(x1, topB);
+            ctx.quadraticCurveTo(x1 - step * 0.82, topB + (botB - topB) * 0.18, x1 - step * 0.85, midY);
+            ctx.quadraticCurveTo(x1 - step * 0.78, botB - (botB - topB) * 0.16, x1, botB);
             ctx.stroke();
           }
         }
@@ -2212,6 +2242,7 @@ class TankBattleScene extends Phaser.Scene {
       wind: view.wind,
       terrain: view.terrain,
       ...(view.terrainColumns ? { terrainColumns: view.terrainColumns } : {}),
+      ...(view.supplyCrates ? { crates: view.supplyCrates } : {}),
       tanks: view.players,
       shooterPlayerId: client.playerId,
       worldWidth: view.worldWidth,
@@ -2308,9 +2339,9 @@ class TankBattleScene extends Phaser.Scene {
       return;
     }
 
-    // Standard / MegaBlast / Warhead / Scope playback
-    const { flightProgress, impactStartedAt, complete } = shotPlaybackFrame(
-      time, animation.startedAt, shot.replayDurationMs, Boolean(shot.impact), animation.impactStartedAt
+    const maxCrateDelay = (shot.crateExplosions ?? []).reduce((max, e) => Math.max(max, e.delayMs), 0);
+    const { flightProgress, impactStartedAt } = shotPlaybackFrame(
+      time, animation.startedAt, Math.max(900, shot.replayDurationMs - maxCrateDelay), Boolean(shot.impact), animation.impactStartedAt
     );
     const point = pointAlongPath(shot.trajectory, flightProgress);
 
@@ -2341,10 +2372,12 @@ class TankBattleScene extends Phaser.Scene {
       if (shot.impact) {
         this.playExplosionAt(shot.impact.x, shot.impact.y, shot.explosionRadius, Boolean(shot.directHitPlayerId), shot.directHitPlayerId);
       }
+      this.triggerCrateExplosions(animation);
       this.renderStatus();
     }
 
-    if (complete) {
+    const impactDur = shot.impact ? IMPACT_EFFECT_MS + maxCrateDelay : 0;
+    if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= impactDur) {
       this.completeShotAnimation(time, animation);
     }
   }
@@ -2431,10 +2464,12 @@ class TankBattleScene extends Phaser.Scene {
       if (shot.impact) {
         this.playExplosionAt(shot.impact.x, shot.impact.y, shot.explosionRadius, false);
       }
+      this.triggerCrateExplosions(animation);
       this.renderStatus();
     }
 
-    const impactDur = shot.impact ? IMPACT_EFFECT_MS : 180;
+    const maxCrateDelay = (shot.crateExplosions ?? []).reduce((max, e) => Math.max(max, e.delayMs), 0);
+    const impactDur = shot.impact ? IMPACT_EFFECT_MS + maxCrateDelay : 180;
     if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= impactDur) {
       this.completeShotAnimation(time, animation);
     }
@@ -2544,13 +2579,32 @@ class TankBattleScene extends Phaser.Scene {
       }
     }
 
+    const maxCrateDelay = (shot.crateExplosions ?? []).reduce((max, e) => Math.max(max, e.delayMs), 0);
     if (allDone && animation.impactStartedAt === undefined) {
       animation.impactStartedAt = time;
       this.audio.stopFlight();
+      this.triggerCrateExplosions(animation);
       this.renderStatus();
     }
-    if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= IMPACT_EFFECT_MS) {
+    if (animation.impactStartedAt !== undefined && time - animation.impactStartedAt >= IMPACT_EFFECT_MS + maxCrateDelay) {
       this.completeShotAnimation(time, animation);
+    }
+  }
+
+  private triggerCrateExplosions(animation: ShotAnimation): void {
+    if (animation.crateExplosionsTriggered) return;
+    animation.crateExplosionsTriggered = true;
+    const explosions = animation.shot.crateExplosions;
+    if (!explosions || explosions.length === 0) return;
+
+    for (const crateBlast of explosions) {
+      this.time.delayedCall(crateBlast.delayMs, () => {
+        if (!this.sys.isActive()) return;
+        this.detonatedCrateVisualIds.add(crateBlast.crateId);
+        this.crateVisuals.get(crateBlast.crateId)?.container.setVisible(false);
+        this.playExplosionAt(crateBlast.x, crateBlast.y, crateBlast.explosionRadius, true);
+        this.spawnFloatingBanner(crateBlast.x, crateBlast.y - 34, "💥 보급품 폭발!", "#fb923c", "20px");
+      });
     }
   }
 
@@ -3183,6 +3237,9 @@ function clonePublicView(view: TankBattlePublicView): TankBattlePublicView {
             trajectory: sub.trajectory.map((pt) => ({ ...pt })),
             ...(sub.impact ? { impact: { ...sub.impact } } : {})
           }))
+        } : {}),
+        ...(view.lastShot.crateExplosions ? {
+          crateExplosions: view.lastShot.crateExplosions.map((exp) => ({ ...exp }))
         } : {})
       }
     } : {}),

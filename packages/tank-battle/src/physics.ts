@@ -44,6 +44,7 @@ export type TrajectoryInput = {
   terrain: number[];
   terrainColumns?: TerrainColumn[];
   tanks: TankState[];
+  crates?: SupplyCrate[];
   shooterPlayerId: string;
   worldWidth?: number;
   worldHeight?: number;
@@ -55,6 +56,7 @@ export type TrajectoryResult = {
   result: "impact" | "miss";
   impact?: BattlePoint;
   directHitPlayerId?: string;
+  directHitCrateId?: number;
 };
 
 export type GrenadeTrajectoryResult = TrajectoryResult & {
@@ -230,19 +232,20 @@ export function generateTerrainColumns(
   let drift = 0;
   const rawSurface = Array.from({ length: count }, (_, index) => {
     const x = index * step;
-    drift = clamp(drift + (rand() - 0.5) * 9, -28, 28);
-    // Dramatic topography higher up on screen so there is rich depth beneath tanks for underground caves
+    drift = clamp(drift + (rand() - 0.5) * 6, -18, 18);
+    // Keep terrain low enough to preserve generous open sky for high-arc shots,
+    // while retaining depth below for multi-layered underground caverns.
     const baseY =
-      height * 0.52 +
-      Math.sin(x / 115 + phases[0]!) * 54 +
-      Math.sin(x / 52 + phases[1]!) * 24 +
-      Math.sin(x / 230 + phases[2]!) * 38 +
-      Math.sin(x / 29 + phases[3]!) * 8 +
+      height * 0.64 +
+      Math.sin(x / 115 + phases[0]!) * 34 +
+      Math.sin(x / 52 + phases[1]!) * 15 +
+      Math.sin(x / 230 + phases[2]!) * 24 +
+      Math.sin(x / 29 + phases[3]!) * 6 +
       drift;
-    return clamp(baseY, height * 0.34, height * 0.66);
+    return clamp(baseY, height * 0.54, height * 0.72);
   });
 
-  // Smooth the macro surface while preserving dramatic slopes and terraces
+  // Smooth the macro surface while preserving natural ridges and valleys
   let surface = rawSurface;
   for (let pass = 0; pass < 3; pass += 1) {
     surface = surface.map((value, index, values) => {
@@ -257,7 +260,7 @@ export function generateTerrainColumns(
   const p2SpawnX = spawnXForSeat(1);
   const levelAround = (centerX: number, halfWidth: number) => {
     const centerIdx = Math.round(clamp(centerX / step, 0, count - 1));
-    const targetY = clamp(surface[centerIdx] ?? height * 0.50, height * 0.38, height * 0.56);
+    const targetY = clamp(surface[centerIdx] ?? height * 0.62, height * 0.56, height * 0.68);
     for (let i = 0; i < count; i += 1) {
       const dist = Math.abs(i * step - centerX);
       if (dist < halfWidth) {
@@ -273,42 +276,76 @@ export function generateTerrainColumns(
   // Initialize every column as solid from surface[i] to bottom of world
   let columns: TerrainColumn[] = surface.map((y) => [[round(y * 10) / 10, height]]);
 
-  // 1. Outer bottomless cliffs (낭떠러지) on far left and far right edges
-  const leftCliffCols = Math.round((44 + rand() * 20) / step);
-  const rightCliffCols = Math.round((44 + rand() * 20) / step);
+  // 1. Natural tapered headland cliffs (완만하게 좁아지며 떨어지는 자연스러운 지형 끝)
+  // Leaves a real outer abyss margin on far left/right without abrupt vertical slicing.
+  const leftCliffCols = Math.round((24 + rand() * 14) / step);
+  const rightCliffCols = Math.round((24 + rand() * 14) / step);
+  const leftTaperCols = Math.round((56 + rand() * 20) / step);
+  const rightTaperCols = Math.round((56 + rand() * 20) / step);
   for (let i = 0; i < leftCliffCols; i += 1) {
     columns[i] = [];
+  }
+  for (let offset = 0; offset < leftTaperCols; offset += 1) {
+    const idx = leftCliffCols + offset;
+    if (idx >= count) break;
+    const t = (offset + 1) / (leftTaperCols + 1); // 0 at outer tip -> 1 inland
+    const baseTop = surface[idx] ?? height * 0.64;
+    const dropTop = (1 - t) ** 1.85 * (height * 0.15);
+    const topY = round(clamp(baseTop + dropTop, height * 0.54, height - 38) * 10) / 10;
+    // Taper underside smoothly upward toward the outer tip like a coastal cliff overhang
+    const thickness = 22 + (t ** 0.78) * (height - topY - 22);
+    const bottomY = round(clamp(topY + thickness, topY + 18, height) * 10) / 10;
+    columns[idx] = [[topY, bottomY]];
   }
   for (let i = count - rightCliffCols; i < count; i += 1) {
     columns[i] = [];
   }
+  for (let offset = 0; offset < rightTaperCols; offset += 1) {
+    const idx = count - rightCliffCols - 1 - offset;
+    if (idx < 0) break;
+    const t = (offset + 1) / (rightTaperCols + 1);
+    const baseTop = surface[idx] ?? height * 0.64;
+    const dropTop = (1 - t) ** 1.85 * (height * 0.15);
+    const topY = round(clamp(baseTop + dropTop, height * 0.54, height - 38) * 10) / 10;
+    const thickness = 22 + (t ** 0.78) * (height - topY - 22);
+    const bottomY = round(clamp(topY + thickness, topY + 18, height) * 10) / 10;
+    columns[idx] = [[topY, bottomY]];
+  }
 
-  // 2. Central cliff chasm (bottomless canyon, ~50% chance of a breakable thin stone bridge)
+  // 2. Central cliff chasm (bottomless canyon with softly beveled rims, ~50% chance of a breakable bridge)
   const chasmCenterX = width * (0.45 + rand() * 0.10);
-  const chasmHalfWidth = 28 + rand() * 14;
+  const chasmHalfWidth = 26 + rand() * 14;
+  const shoulderWidth = 24;
   const hasStoneBridge = rand() > 0.48;
   const bridgeCenterIdx = Math.round(clamp(chasmCenterX / step, 0, count - 1));
-  const bridgeTop = clamp((surface[bridgeCenterIdx] ?? height * 0.50) + 10, height * 0.42, height * 0.62);
-  const bridgeThickness = 30 + rand() * 10;
+  const bridgeTop = clamp((surface[bridgeCenterIdx] ?? height * 0.64) + 8, height * 0.56, height * 0.72);
+  const bridgeThickness = 28 + rand() * 10;
 
-  for (let i = leftCliffCols; i < count - rightCliffCols; i += 1) {
+  for (let i = leftCliffCols + 2; i < count - rightCliffCols - 2; i += 1) {
     const x = i * step;
     const dist = Math.abs(x - chasmCenterX);
     if (dist <= chasmHalfWidth) {
       if (hasStoneBridge) {
-        // Arched breakable bridge over bottomless abyss
-        const arch = (1 - (dist / chasmHalfWidth) ** 2) * 10;
+        const arch = (1 - (dist / chasmHalfWidth) ** 2) * 8;
         const top = round((bridgeTop - arch) * 10) / 10;
-        const bottom = round(clamp(top + bridgeThickness - arch * 0.3, top + 18, height - 40) * 10) / 10;
+        const bottom = round(clamp(top + bridgeThickness - arch * 0.3, top + 16, height - 36) * 10) / 10;
         columns[i] = [[top, bottom]];
       } else {
         columns[i] = [];
+      }
+    } else if (!hasStoneBridge && dist <= chasmHalfWidth + shoulderWidth) {
+      // Gently slope the canyon shoulders inward so the gap reads as a natural rocky gorge
+      const shoulderT = (dist - chasmHalfWidth) / shoulderWidth; // 0 at rim -> 1 inland
+      const existing = columns[i]?.[0];
+      if (existing) {
+        const rimDrop = (1 - shoulderT) ** 1.6 * 22;
+        const topY = round(clamp(existing[0] + rimDrop, height * 0.54, height - 36) * 10) / 10;
+        columns[i] = [[topY, existing[1]]];
       }
     }
   }
 
   // 3. Random-shaped underground hollow caverns (땅 아래쪽 랜덤한 모양의 빈 공간)
-  // Helper to carve an organic blob cavern made of 3 overlapping randomly-placed ellipses
   const carveOrganicCavern = (
     centerX: number,
     crustThickness: number,
@@ -317,15 +354,15 @@ export function generateTerrainColumns(
     openBottom: boolean
   ) => {
     const centerIdx = Math.round(clamp(centerX / step, 0, count - 1));
-    const localTop = columns[centerIdx]?.[0]?.[0] ?? height * 0.5;
-    const baseCenterY = clamp(localTop + crustThickness + cavityRy, localTop + 56, height - (openBottom ? 20 : 84));
+    const localTop = columns[centerIdx]?.[0]?.[0] ?? height * 0.64;
+    const baseCenterY = clamp(localTop + crustThickness + cavityRy, localTop + 44, height - (openBottom ? 18 : 66));
     const blobs = [
       { cx: centerX, cy: baseCenterY, rx: cavityRx, ry: cavityRy },
-      { cx: centerX - cavityRx * (0.45 + rand() * 0.25), cy: baseCenterY + (rand() - 0.5) * 26, rx: cavityRx * (0.55 + rand() * 0.25), ry: cavityRy * (0.65 + rand() * 0.3) },
-      { cx: centerX + cavityRx * (0.45 + rand() * 0.25), cy: baseCenterY + (rand() - 0.5) * 26, rx: cavityRx * (0.55 + rand() * 0.25), ry: cavityRy * (0.65 + rand() * 0.3) }
+      { cx: centerX - cavityRx * (0.45 + rand() * 0.25), cy: baseCenterY + (rand() - 0.5) * 18, rx: cavityRx * (0.55 + rand() * 0.25), ry: cavityRy * (0.65 + rand() * 0.3) },
+      { cx: centerX + cavityRx * (0.45 + rand() * 0.25), cy: baseCenterY + (rand() - 0.5) * 18, rx: cavityRx * (0.55 + rand() * 0.25), ry: cavityRy * (0.65 + rand() * 0.3) }
     ];
 
-    for (let i = leftCliffCols; i < count - rightCliffCols; i += 1) {
+    for (let i = leftCliffCols + 3; i < count - rightCliffCols - 3; i += 1) {
       const x = i * step;
       let minCutY = Number.POSITIVE_INFINITY;
       let maxCutY = Number.NEGATIVE_INFINITY;
@@ -341,29 +378,29 @@ export function generateTerrainColumns(
       const currentCol = columns[i];
       if (!currentCol || currentCol.length === 0) continue;
       const topSurface = currentCol[0]![0];
-      // Preserve a real crust layer above the cavern so tanks stand over it until bombed!
-      const safeCutTop = Math.max(minCutY, topSurface + 34);
-      const safeCutBottom = openBottom ? height + 4 : Math.min(maxCutY, height - 48);
-      if (safeCutBottom - safeCutTop < 26) continue;
+      // Preserve a solid crust layer above the cavern so tanks stand over it until bombed!
+      const safeCutTop = Math.max(minCutY, topSurface + 30);
+      const safeCutBottom = openBottom ? height + 4 : Math.min(maxCutY, height - 38);
+      if (safeCutBottom - safeCutTop < 22) continue;
       columns[i] = subtractIntervalFromColumn(currentCol, safeCutTop, safeCutBottom);
     }
   };
 
   // Cavern beneath Player 1's territory (solid floor below -> fall damage + cave landing!)
   carveOrganicCavern(
-    p1SpawnX + 18 + (rand() - 0.5) * 60,
-    42 + rand() * 20,
-    58 + rand() * 28,
-    40 + rand() * 18,
+    p1SpawnX + 18 + (rand() - 0.5) * 52,
+    34 + rand() * 14,
+    56 + rand() * 24,
+    28 + rand() * 12,
     false
   );
 
   // Cavern beneath Player 2's territory (independent random shape, fair depth & floor)
   carveOrganicCavern(
-    p2SpawnX - 18 + (rand() - 0.5) * 60,
-    42 + rand() * 20,
-    58 + rand() * 28,
-    40 + rand() * 18,
+    p2SpawnX - 18 + (rand() - 0.5) * 52,
+    34 + rand() * 14,
+    56 + rand() * 24,
+    28 + rand() * 12,
     false
   );
 
@@ -371,18 +408,18 @@ export function generateTerrainColumns(
   const midLeftOpen = rand() > 0.5;
   carveOrganicCavern(
     width * (0.31 + rand() * 0.06),
-    44 + rand() * 24,
-    46 + rand() * 22,
-    38 + rand() * 16,
+    34 + rand() * 16,
+    44 + rand() * 20,
+    26 + rand() * 12,
     midLeftOpen
   );
 
   // Mid-right flank cavern (mirrors bottomless risk fairly across the map)
   carveOrganicCavern(
     width * (0.63 + rand() * 0.06),
-    44 + rand() * 24,
-    46 + rand() * 22,
-    38 + rand() * 16,
+    34 + rand() * 16,
+    44 + rand() * 20,
+    26 + rand() * 12,
     !midLeftOpen
   );
 
@@ -605,6 +642,15 @@ export function simulateTrajectory(input: TrajectoryInput): TrajectoryResult {
           const impact = { x: round(sampleX * 100) / 100, y: round(sampleY * 100) / 100, tMs: sampleTimeMs };
           trajectory.push(impact);
           return { trajectory, result: "impact", impact, directHitPlayerId: tank.playerId };
+        }
+      }
+      if (input.crates) {
+        for (const crate of input.crates) {
+          if (Math.hypot(sampleX - crate.x, sampleY - crate.y) <= 18) {
+            const impact = { x: round(sampleX * 100) / 100, y: round(sampleY * 100) / 100, tMs: sampleTimeMs };
+            trajectory.push(impact);
+            return { trajectory, result: "impact", impact, directHitCrateId: crate.id };
+          }
         }
       }
       if (isSolidAt(columns, sampleX, sampleY, terrainStep, worldHeight)) {
@@ -857,6 +903,7 @@ export function simulateScatterTrajectory(input: TrajectoryInput): ScatterTrajec
     let subResult: "impact" | "miss" = "miss";
     let subImpact: BattlePoint | undefined;
     let subDirectHit: string | undefined;
+    let subDirectCrateId: number | undefined;
 
     for (let step = 1; step <= 320; step += 1) {
       const pX = sx;
@@ -890,6 +937,19 @@ export function simulateScatterTrajectory(input: TrajectoryInput): ScatterTrajec
           }
         }
         if (hit) break;
+        if (input.crates) {
+          for (const crate of input.crates) {
+            if (Math.hypot(cx - crate.x, cy - crate.y) <= 17) {
+              subResult = "impact";
+              subImpact = { x: round(cx * 100) / 100, y: round(cy * 100) / 100, tMs: cMs };
+              subDirectCrateId = crate.id;
+              subTraj.push(subImpact);
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) break;
         if (isSolidAt(columns, cx, cy, terrainStep, worldHeight)) {
           subResult = "impact";
           subImpact = { x: round(cx * 100) / 100, y: round(cy * 100) / 100, tMs: cMs };
@@ -909,6 +969,7 @@ export function simulateScatterTrajectory(input: TrajectoryInput): ScatterTrajec
       result: subResult,
       ...(subImpact ? { impact: subImpact } : {}),
       ...(subDirectHit ? { directHitPlayerId: subDirectHit } : {}),
+      ...(subDirectCrateId !== undefined ? { directHitCrateId: subDirectCrateId } : {}),
       explosionRadius: subStats.explosionRadius,
       maxDamage: subStats.maxDamage
     });
